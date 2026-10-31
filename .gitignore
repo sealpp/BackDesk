@@ -1,0 +1,11 @@
+/me_BackDesk/
+/refs/
+/.local/
+/artifacts/
+/logs/
+.env
+.env.*
+!.env.example
+*.user
+.DS_Store
+Thumbs.db
