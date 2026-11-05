@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/BackDesk/BackDesk.csproj" />
+  <Project Path="tests/BackDesk.Checks/BackDesk.Checks.csproj" />
+  <Project Path="tests/BackDesk.Fixture/BackDesk.Fixture.csproj" />
+</Solution>

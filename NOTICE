@@ -2,3 +2,12 @@ BackDesk
 Copyright (C) 2026 seal++
 SPDX-License-Identifier: AGPL-3.0-only
 https://github.com/sealpp/BackDesk
+
+Remote Desktop COM interop and the in-process pointer guard are adapted from
+Anode, Copyright (c) 2026 skulitom, under MIT. See third-party/Anode-MIT.txt.
+Cua Driver and its generated tool catalog are Copyright (c) 2025 Cua AI, Inc.,
+under MIT. See third-party/Cua-MIT.txt and the bundled component notices.
+
+Interface icons are from Lucide 0.468.0, Copyright Lucide Contributors,
+including Feather-derived portions Copyright Cole Bemis, under ISC and MIT.
+See third-party/Lucide-LICENSE.txt and third-party/Feather-MIT.txt.

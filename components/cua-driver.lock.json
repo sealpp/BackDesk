@@ -1,0 +1,7 @@
+{
+  "version": "0.26.1",
+  "asset": "cua-driver-rs-0.26.1-windows-x86_64.zip",
+  "sha256": "161eedd3cfe331d8c6709df0de751d44f4ecb786a8d0e690cb90166c6d19a34c",
+  "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.26.1/cua-driver-rs-0.26.1-windows-x86_64.zip",
+  "executableSha256": "96e79628c9580202f733647451f577622a3b8fd93645a2089d7f0938c3dcaf5a"
+}
