@@ -21,7 +21,7 @@ BackDesk 让 AI 通过 MCP 在单独的 **Windows 子会话（Child Session）**
 
 **后台工作，随时可见；需要你时，随时接管。**
 
-Windows x64 · 当前版本 **0.1.10（实验版）** · [AGPL-3.0-only](LICENSE)
+Windows x64 · 当前版本 **0.1.11（实验版）** · [AGPL-3.0-only](LICENSE)
 
 ## 为什么需要 BackDesk
 
@@ -190,7 +190,7 @@ MCP 状态的 `inputMethod` 字段报告准备结果，无法确认恢复时会�
 
 ## 兼容性与当前边界
 
-当前为 **0.1.10 实验版**，聚焦单个桌面的连接与生命周期。
+当前为 **0.1.11 实验版**，聚焦单个桌面的连接与生命周期。
 
 - **已验证环境**：Windows 11 Pro（build 26300）。Windows 10 为兼容目标，尚未实测；不同 Windows 登录方式与账户组合仍需更多验证。
 - **已验证流程**：子桌面截图、临时测试窗口输入与点击、重复启动复用、MCP 断开重连保留现场，以及结束后注销和进程清理。输入样例中，主桌面的鼠标与前台窗口保持不变。
@@ -209,7 +209,7 @@ dotnet run --project tests/BackDesk.Checks
 .\scripts\package.ps1
 ```
 
-打包脚本校验锁定的 Cua 压缩包和可执行文件，生成包含运行时的目录、ZIP 和 SHA-256 文件。默认目录为 `artifacts/BackDesk-0.1.10-win-x64/`；输出目录必须尚不存在，可用 `-OutputDirectory` 指定新目录。
+打包脚本校验锁定的 Cua 压缩包和可执行文件，生成包含运行时的目录、ZIP 和 SHA-256 文件。默认目录为 `artifacts/BackDesk-0.1.11-win-x64/`；输出目录必须尚不存在，可用 `-OutputDirectory` 指定新目录。
 
 下载受限时，可仅为组件下载指定代理：
 

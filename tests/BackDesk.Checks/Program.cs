@@ -385,6 +385,9 @@ static async Task CaptureTransportFailure()
 
 static async Task ColdDiscovery()
 {
+    using var catalogSource = typeof(McpServer).Assembly.GetManifestResourceStream("BackDesk.CuaTools")!;
+    Require(JsonNode.Parse(catalogSource)!["version"]!.GetValue<string>() == DriverDeployment.Lock.Version,
+        "Pinned Cua executable and catalog versions differ.");
     var fake = new FakeDesktop();
     await using var server = new McpServer(fake);
     string lines = string.Join('\n',
@@ -398,7 +401,7 @@ static async Task ColdDiscovery()
     var replies = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(x => JsonNode.Parse(x)!).ToDictionary(x => x["id"]!.GetValue<int>());
     Require(replies.Count == 4, "Missing MCP responses.");
     var tools = replies[2]["result"]!["tools"]!.AsArray();
-    Require(tools.Count == 61 && tools.Any(x => x!["name"]!.GetValue<string>() == "get_desktop_state"), "Pinned Cua catalog was not available offline.");
+    Require(tools.Count == 67 && tools.Any(x => x!["name"]!.GetValue<string>() == "get_desktop_state"), "Pinned Cua catalog was not available offline.");
     Require(fake.Starts == 0 && fake.Stops == 0 && fake.Shows == 0 && fake.Statuses == 1, "Discovery started or changed the desktop.");
 }
 
@@ -505,7 +508,7 @@ static async Task ExternalColdMcp(string executable)
             var initialized = await Request("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}");
             Require(initialized["result"]?["serverInfo"]?["name"]?.GetValue<string>() == "BackDesk", "The packaged MCP did not initialize.");
             var listed = await Request("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
-            Require(listed["result"]?["tools"]?.AsArray().Count == 61, "Packaged tools are missing.");
+            Require(listed["result"]?["tools"]?.AsArray().Count == 67, "Packaged tools are missing.");
             var status = await Request("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"backdesk_status\"}}");
             var state = status["result"]!["structuredContent"]!;
             Require(state["phase"]?.GetValue<string>() == "stopped" && state["hostPid"]?.GetValue<int>() == 0 && state["childSessionId"] is null, "Discovery created a host or desktop.");

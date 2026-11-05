@@ -8,7 +8,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PlatformTarget>x64</PlatformTarget>
     <AssemblyName>BackDesk</AssemblyName>
-    <Version>0.1.10</Version>
+    <Version>0.1.11</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>../../assets/backdesk.ico</ApplicationIcon>
   </PropertyGroup>
