@@ -5,7 +5,7 @@ using BackDesk.Runtime;
 
 namespace BackDesk.Mcp;
 
-internal sealed class McpServer(IDesktopClient desktop) : IAsyncDisposable
+internal sealed class McpServer(IDesktopClient desktop, DuoAgentClient? duo = null) : IAsyncDisposable
 {
     private readonly SemaphoreSlim _output = new(1, 1);
     private readonly SemaphoreSlim _operation = new(1, 1);
@@ -13,6 +13,7 @@ internal sealed class McpServer(IDesktopClient desktop) : IAsyncDisposable
     private DriverBridge? _bridge;
     private TextWriter? _writer;
     private bool _initialized;
+    private readonly DuoAgentClient? _duo = duo;
 
     internal async Task RunAsync(TextReader input, TextWriter output, CancellationToken cancel = default)
     {
@@ -48,12 +49,15 @@ internal sealed class McpServer(IDesktopClient desktop) : IAsyncDisposable
                 if (method == "initialize")
                 {
                     _initialized = true;
+                    var instructions = _duo is null
+                        ? "Cua tools run in a separate background Windows desktop and start it on first use. MCP initialization never starts a desktop. Use backdesk_status to inspect, backdesk_show to watch, and backdesk_stop only to sign out the entire desktop. Disconnecting preserves it. Cua lifecycle labels and element tokens belong to their transport; after reconnecting, use a fresh Cua session and observe again. After a manual stop, call backdesk_start explicitly to resume. Never replay uncertain input without observing."
+                        : "Cua tools run in a per-Agent ordinary RDP session owned by the DuoCore broker. MCP initialization never starts a desktop. Each MCP connection owns one isolated Agent binding; lifecycle labels and element tokens belong to that binding. Use backdesk_status to inspect and backdesk_stop to release only this Agent session. Never replay uncertain input without observing.";
                     await WriteAsync(Result(id, new JsonObject
                     {
                         ["protocolVersion"] = StringValue(parameters["protocolVersion"]) is "2024-11-05" or "2025-03-26" or "2025-06-18" or "2025-11-25" ? parameters["protocolVersion"]!.DeepClone() : JsonValue.Create("2025-06-18"),
                         ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() },
                         ["serverInfo"] = new JsonObject { ["name"] = "BackDesk", ["version"] = BuildInfo.Version },
-                        ["instructions"] = "Cua tools run in a separate background Windows desktop and start it on first use. MCP initialization never starts a desktop. Use backdesk_status to inspect, backdesk_show to watch, and backdesk_stop only to sign out the entire desktop. Disconnecting preserves it. Cua lifecycle labels and element tokens belong to their transport; after reconnecting, use a fresh Cua session and observe again. After a manual stop, call backdesk_start explicitly to resume. Never replay uncertain input without observing."
+                        ["instructions"] = instructions
                     }));
                 }
                 else if (!_initialized) await WriteAsync(Error(id, -32000, "Initialize the MCP connection first."));
@@ -103,6 +107,7 @@ internal sealed class McpServer(IDesktopClient desktop) : IAsyncDisposable
     internal async Task<JsonObject> CallAsync(string name, JsonObject args, CancellationToken cancel)
     {
         if (Catalog.Validate(name, args) is { } invalid) return Text(invalid, true, "invalid_arguments");
+        if (_duo is not null) return await CallDuoAsync(name, args, cancel).ConfigureAwait(false);
         if (name == "backdesk_status") return State(await desktop.StatusAsync(cancel));
         if (name == "backdesk_start") return State(await desktop.StartAsync(cancel), requireReady: true);
         if (name == "backdesk_show") return State(await desktop.ShowAsync(cancel));
@@ -145,6 +150,23 @@ internal sealed class McpServer(IDesktopClient desktop) : IAsyncDisposable
         finally { _operation.Release(); }
     }
 
+    private async Task<JsonObject> CallDuoAsync(string name, JsonObject args, CancellationToken cancel)
+    {
+        if (name == "backdesk_status") return State(await _duo!.StatusAsync(cancel));
+        if (name == "backdesk_start") return State(await _duo!.StartAsync(cancel), requireReady: true);
+        if (name == "backdesk_show") return State(await _duo!.StatusAsync(cancel));
+        if (name == "backdesk_stop") return State(await _duo!.StopAsync(cancel));
+        var state = await _duo!.StatusAsync(cancel).ConfigureAwait(false);
+        if (!state.Ready)
+        {
+            if (state.RequiresExplicitStart) return Text("The desktop was stopped. Call backdesk_start explicitly before continuing.", true, "desktop_stopped");
+            state = await _duo.StartAsync(cancel).ConfigureAwait(false);
+        }
+        if (!state.Ready) return State(state, requireReady: true);
+        await using var held = await _duo.HoldOperationAsync(cancel).ConfigureAwait(false);
+        return await _duo.CallAsync(name, args, cancel).ConfigureAwait(false);
+    }
+
     private static JsonObject State(DesktopState state, bool requireReady = false)
     {
         bool error = state.Phase is "error" or "needs_setup" or "needs_sign_in" || requireReady && !state.Ready;
@@ -176,5 +198,6 @@ internal sealed class McpServer(IDesktopClient desktop) : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (_bridge is not null) await _bridge.DisposeAsync();
+        if (_duo is not null) await _duo.DisposeAsync();
     }
 }

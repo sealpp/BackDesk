@@ -10,6 +10,9 @@ internal sealed record DesktopState
     public string Generation { get; init; } = Guid.NewGuid().ToString("N");
     public int ParentSessionId { get; init; } = Paths.ParentSessionId;
     public uint? ChildSessionId { get; init; }
+    public int? RemoteSessionId { get; init; }
+    public string Backend { get; init; } = "child";
+    public string? AgentId { get; init; }
     public int? WorkerPid { get; init; }
     public InputMethodPreparation? InputMethod { get; init; }
     public int HostPid { get; init; }
