@@ -10,9 +10,9 @@ internal static class CoreCommand
 
     internal static async Task<int> RunAsync(string[] arguments, TextWriter stdout, CancellationToken cancel)
     {
-        if (arguments.Length == 0) throw new ArgumentException("Core expects: status [--bundle <path>] | install --bundle <path> | uninstall [--bundle <path>] | rotate-token");
+        if (arguments.Length == 0) throw new ArgumentException("Core expects: status [--bundle <path>] | install --bundle <path> | upgrade --bundle <path> | uninstall [--bundle <path>] | rotate-token");
         var operation = arguments[0];
-        if (operation is not ("status" or "install" or "uninstall" or "rotate-token")) throw new ArgumentException("Unknown core operation: " + operation);
+        if (operation is not ("status" or "install" or "upgrade" or "uninstall" or "rotate-token")) throw new ArgumentException("Unknown core operation: " + operation);
         string? bundle = null;
         for (int i = 1; i < arguments.Length; i++)
         {
@@ -28,7 +28,7 @@ internal static class CoreCommand
 
         var settings = BackendSettings.Load();
         bundle = FirstNonWhiteSpace(bundle, Environment.GetEnvironmentVariable("BACKDESK_DUO_CORE_BUNDLE"), settings.DuoCoreBundle);
-        if (operation == "install" && bundle is null) throw new ArgumentException("core install requires --bundle <agent-core bundle path>.");
+        if (operation is "install" or "upgrade" && bundle is null) throw new ArgumentException("core " + operation + " requires --bundle <agent-core bundle path>.");
         if (bundle is null) throw new DesktopException("duo_core_bundle_missing", "未配置 DuoCore bundle；请先使用 core install --bundle 或 backend configure-duo --core-bundle。");
         bundle = Path.GetFullPath(bundle);
         var manager = Environment.GetEnvironmentVariable("BACKDESK_DUO_CORE_MANAGER");
@@ -44,7 +44,7 @@ internal static class CoreCommand
             throw new DesktopException("duo_core_management_failed", "DuoCore " + operation + " 失败：" + detail);
         }
 
-        if (operation == "install") UpdateAfterInstall(output.Text, bundle);
+        if (operation is "install" or "upgrade") UpdateAfterInstall(output.Text, bundle);
         else if (operation == "uninstall")
         {
             var current = BackendSettings.Load();

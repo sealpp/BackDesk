@@ -59,6 +59,7 @@ var checks = new (string Name, Func<Task> Run)[]
     ("core status invokes the bundle manager without host mutation", CoreCommandChecks.StatusInvokesBundleManagerWithoutHostMutation),
     ("core install requires a bundle before PowerShell starts", CoreCommandChecks.InstallRequiresBundleBeforePowerShell),
     ("core install keeps the source bundle for later management", CoreCommandChecks.InstallKeepsSourceBundleForLaterManagement),
+    ("core upgrade invokes the manager and refreshes the source bundle", CoreCommandChecks.UpgradeInvokesManagerAndRefreshesSourceBundle),
     ("core rotate-token uses the control plane without bundle or token output", CoreCommandChecks.RotateTokenUsesControlPlaneWithoutBundleOrTokenOutput),
     ("Duo diagnostics distinguish disabled, invalid, missing and unreachable configuration", DuoClientChecks.DiagnosticsConfiguration),
     ("Duo diagnostics probe reports an authenticated control plane", DuoClientChecks.DiagnosticsProbe)
