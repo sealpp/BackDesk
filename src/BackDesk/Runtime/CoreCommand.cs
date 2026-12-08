@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.Http.Headers;
 using System.Text.Json;
 
 namespace BackDesk.Runtime;
@@ -9,14 +10,20 @@ internal static class CoreCommand
 
     internal static async Task<int> RunAsync(string[] arguments, TextWriter stdout, CancellationToken cancel)
     {
-        if (arguments.Length == 0) throw new ArgumentException("Core expects: status [--bundle <path>] | install --bundle <path> | uninstall [--bundle <path>]");
+        if (arguments.Length == 0) throw new ArgumentException("Core expects: status [--bundle <path>] | install --bundle <path> | uninstall [--bundle <path>] | rotate-token");
         var operation = arguments[0];
-        if (operation is not ("status" or "install" or "uninstall")) throw new ArgumentException("Unknown core operation: " + operation);
+        if (operation is not ("status" or "install" or "uninstall" or "rotate-token")) throw new ArgumentException("Unknown core operation: " + operation);
         string? bundle = null;
         for (int i = 1; i < arguments.Length; i++)
         {
             if (arguments[i] == "--bundle" && i + 1 < arguments.Length) bundle = arguments[++i];
             else throw new ArgumentException("Unknown core argument: " + arguments[i]);
+        }
+
+        if (operation == "rotate-token")
+        {
+            if (bundle is not null) throw new ArgumentException("core rotate-token does not use --bundle.");
+            return await RotateTokenAsync(stdout, cancel).ConfigureAwait(false);
         }
 
         var settings = BackendSettings.Load();
@@ -44,6 +51,28 @@ internal static class CoreCommand
             (current with { Backend = "child" }).Save();
         }
         return 0;
+    }
+
+    private static async Task<int> RotateTokenAsync(TextWriter stdout, CancellationToken cancel)
+    {
+        var options = DuoControlOptions.Load();
+        if (options.EndpointError is not null) throw new DesktopException("duo_control_endpoint_invalid", options.EndpointError);
+        if (options.Endpoint is null) throw new DesktopException("duo_control_endpoint_missing", "未配置 Duo endpoint；请先安装或配置 DuoCore。");
+        if (options.TokenError is not null) throw new DesktopException("duo_control_token_missing", options.TokenError);
+        if (options.TokenSource != "file")
+            throw new DesktopException("duo_token_rotation_requires_file", "core rotate-token 要求当前认证来自 token 文件；请先移除 BACKDESK_DUO_TOKEN 环境变量。");
+        using var client = new HttpClient { BaseAddress = options.Endpoint, Timeout = TimeSpan.FromSeconds(10) };
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", options.Token);
+        using var response = await client.PostAsync("api/control/token/rotate", null, cancel).ConfigureAwait(false);
+        var text = (await response.Content.ReadAsStringAsync(cancel).ConfigureAwait(false)).Trim();
+        if (response.IsSuccessStatusCode)
+        {
+            await stdout.WriteLineAsync(text).ConfigureAwait(false);
+            return 0;
+        }
+        if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            throw new DesktopException("duo_control_unauthorized", "DuoCore 拒绝了当前控制 token；请检查 token 文件或服务状态。");
+        throw new DesktopException("duo_token_rotation_failed", "DuoCore token 轮换失败：" + text);
     }
 
     private static async Task<(int ExitCode, string Text, string Error)> RunManagerAsync(string manager, string operation, string bundle, CancellationToken cancel)
