@@ -79,14 +79,13 @@ internal static class CoreCommand
         var endpoint = root.GetProperty("endpoint").GetString();
         var tokenFile = root.GetProperty("tokenFile").GetString();
         if (string.IsNullOrWhiteSpace(endpoint) || string.IsNullOrWhiteSpace(tokenFile)) throw new InvalidDataException("DuoCore install result did not include endpoint/tokenFile.");
-        var installedBundle = root.TryGetProperty("coreBundle", out var installedBundleElement) ? installedBundleElement.GetString() : null;
         var current = BackendSettings.Load();
         (current with
         {
             Backend = "duo",
             DuoEndpoint = endpoint,
             DuoTokenFile = tokenFile,
-            DuoCoreBundle = string.IsNullOrWhiteSpace(installedBundle) ? bundle : installedBundle
+            DuoCoreBundle = bundle
         }).Save();
     }
 
