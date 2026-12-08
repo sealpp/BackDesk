@@ -160,7 +160,7 @@ internal sealed class McpServer(IDesktopClient desktop, DuoAgentClient? duo = nu
         if (!state.Ready)
         {
             if (state.RequiresExplicitStart) return Text("The desktop was stopped. Call backdesk_start explicitly before continuing.", true, "desktop_stopped");
-            state = await _duo.StartAsync(cancel).ConfigureAwait(false);
+            if (state.AgentId is null) state = await _duo.StartAsync(cancel).ConfigureAwait(false);
         }
         if (!state.Ready) return State(state, requireReady: true);
         await using var held = await _duo.HoldOperationAsync(cancel).ConfigureAwait(false);
