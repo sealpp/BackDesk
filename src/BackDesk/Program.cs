@@ -96,7 +96,7 @@ internal static class Program
         if (options.Command == "version") { await stdout.WriteLineAsync("BackDesk " + BuildInfo.Version); return 0; }
         if (options.Command == "help")
         {
-            await stdout.WriteLineAsync("BackDesk [view|mcp|start|signin|status|stop|quit|doctor|enable|config|prepare-input] [--channel NAME] [--json]\nview: open the monitor without starting a desktop\nsignin: open the account-password form inside the monitor\nmcp: serve tools over stdio; desktop starts on actual use\nstop: sign out the owned desktop; quit: stop and exit the host\nprepare-input: prefer an available system input method in the existing owned desktop\nenable: one-time Windows setup, may require elevation\nconfig: print Codex TOML, or generic JSON with --json\nBACKDESK_DUO_ENDPOINT: opt into the loopback DuoCore per-Agent session backend");
+            await stdout.WriteLineAsync("BackDesk [view|mcp|start|signin|status|stop|quit|doctor|enable|config|prepare-input] [--channel NAME] [--json]\nview: open the monitor without starting a desktop\nsignin: open the account-password form inside the monitor\nmcp: serve tools over stdio; desktop starts on actual use\nstop: sign out the owned desktop; quit: stop and exit the host\nprepare-input: prefer an available system input method in the existing owned desktop\nenable: one-time Windows setup, may require elevation\nconfig: print Codex TOML, or generic JSON with --json\nBACKDESK_DUO_ENDPOINT: opt into the loopback DuoCore per-Agent session backend; use BACKDESK_DUO_TOKEN or BACKDESK_DUO_TOKEN_FILE for its local bearer token");
             return 0;
         }
         if (options.Command == "enable")
