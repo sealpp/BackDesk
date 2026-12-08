@@ -15,7 +15,7 @@ internal sealed record BackendSettings
 
     internal void Save(string? path = null)
     {
-        if (Backend is not ("child" or "duo")) throw new ArgumentException("Backend must be child or duo.");
+        if (Backend is not ("child" or "core" or "duo")) throw new ArgumentException("Backend must be child or core.");
         Paths.Save(path ?? FilePath, this);
     }
 }
@@ -28,7 +28,8 @@ internal sealed record BackendSelection
     public string? DuoTokenFile { get; init; }
     public string? DuoTemplate { get; init; }
     public string? ConfigurationError { get; init; }
-    public bool DuoSelected => Backend == "duo";
+    public bool DuoSelected => Backend is "core" or "duo";
+    public bool CoreSelected => Backend is "core" or "duo";
 
     internal static BackendSelection Load(string? path = null)
     {
@@ -37,9 +38,9 @@ internal sealed record BackendSelection
         var backend = saved.Backend;
         var source = File.Exists(settingsPath) ? "file" : "default";
         string? error = null;
-        if (backend is not ("child" or "duo"))
+        if (backend is not ("child" or "core" or "duo"))
         {
-            error = "backend.json 中的 backend 必须是 child 或 duo。";
+            error = "backend.json 中的 backend 必须是 child 或 core。";
             backend = "child";
         }
 
@@ -47,17 +48,17 @@ internal sealed record BackendSelection
         if (!string.IsNullOrWhiteSpace(environmentBackend))
         {
             var value = environmentBackend.Trim().ToLowerInvariant();
-            if (value is "child" or "duo")
+            if (value is "child" or "core" or "duo")
             {
                 backend = value;
                 source = "environment";
                 error = null;
             }
-            else error = "BACKDESK_BACKEND 必须是 child 或 duo。";
+            else error = "BACKDESK_BACKEND 必须是 child 或 core。";
         }
-        else if (!File.Exists(settingsPath) && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BACKDESK_DUO_ENDPOINT")))
+        else if (!File.Exists(settingsPath) && !string.IsNullOrWhiteSpace(CoreEnvironment("ENDPOINT")))
         {
-            backend = "duo";
+            backend = "core";
             source = "environment-endpoint";
         }
 
@@ -65,12 +66,15 @@ internal sealed record BackendSelection
         {
             Backend = backend,
             Source = source,
-            DuoEndpoint = FirstNonWhiteSpace(Environment.GetEnvironmentVariable("BACKDESK_DUO_ENDPOINT"), saved.DuoEndpoint),
-            DuoTokenFile = FirstNonWhiteSpace(Environment.GetEnvironmentVariable("BACKDESK_DUO_TOKEN_FILE"), saved.DuoTokenFile),
-            DuoTemplate = FirstNonWhiteSpace(Environment.GetEnvironmentVariable("BACKDESK_DUO_TEMPLATE"), saved.DuoTemplate),
+            DuoEndpoint = FirstNonWhiteSpace(CoreEnvironment("ENDPOINT"), saved.DuoEndpoint),
+            DuoTokenFile = FirstNonWhiteSpace(CoreEnvironment("TOKEN_FILE"), saved.DuoTokenFile),
+            DuoTemplate = FirstNonWhiteSpace(CoreEnvironment("TEMPLATE"), saved.DuoTemplate),
             ConfigurationError = error
         };
     }
+
+    internal static string? CoreEnvironment(string suffix) =>
+        FirstNonWhiteSpace(Environment.GetEnvironmentVariable("BACKDESK_CORE_" + suffix), Environment.GetEnvironmentVariable("BACKDESK_DUO_" + suffix));
 
     private static string? FirstNonWhiteSpace(params string?[] values) =>
         values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim();

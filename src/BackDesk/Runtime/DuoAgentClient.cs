@@ -43,7 +43,7 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
         var options = DuoControlOptions.Load();
         if (options.Endpoint is null)
         {
-            var endpointError = options.EndpointError ?? "Duo 后端需要 loopback BACKDESK_DUO_ENDPOINT。";
+            var endpointError = options.EndpointError ?? "core 后端需要 loopback BACKDESK_CORE_ENDPOINT。";
             return new DuoAgentClient(new Uri("http://127.0.0.1/"), selection.DuoTemplate, null, endpointError, null);
         }
         return new DuoAgentClient(options.Endpoint, selection.DuoTemplate,
@@ -89,12 +89,12 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
 
     public async Task<DesktopState> StopAsync(CancellationToken cancel)
     {
-        if (snapshot is null) return new DesktopState { Backend = "duo", AgentId = agentId, Message = "桌面已结束", RequiresExplicitStart = true };
+        if (snapshot is null) return new DesktopState { Backend = "core", AgentId = agentId, Message = "桌面已结束", RequiresExplicitStart = true };
         RequireValidConfiguration();
         using var response = await http.PostAsync("api/agents/" + Uri.EscapeDataString(agentId) + "/stop", null, cancel).ConfigureAwait(false);
         await EnsureSuccessAsync(response, cancel).ConfigureAwait(false);
         snapshot = null;
-        return new DesktopState { Backend = "duo", AgentId = agentId, Message = "桌面已结束", RequiresExplicitStart = true };
+        return new DesktopState { Backend = "core", AgentId = agentId, Message = "桌面已结束", RequiresExplicitStart = true };
     }
 
     internal async Task<JsonObject> CallAsync(string name, JsonObject args, CancellationToken cancel)
@@ -148,10 +148,10 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
     }
 
     private static DesktopState ToState(Snapshot? value) => value is null
-        ? new DesktopState { Backend = "duo", Message = "桌面未启动" }
+        ? new DesktopState { Backend = "core", Message = "桌面未启动" }
         : new DesktopState
         {
-            Backend = "duo", AgentId = value.AgentId, RemoteSessionId = value.SessionId is uint id ? checked((int)id) : null,
+            Backend = "core", AgentId = value.AgentId, RemoteSessionId = value.SessionId is uint id ? checked((int)id) : null,
             Generation = value.TransportGeneration, Phase = value.Phase == 6 ? "ready" : "starting",
             Message = value.Phase == 6 ? "运行中" : "正在准备桌面…", ViewOnly = true
         };

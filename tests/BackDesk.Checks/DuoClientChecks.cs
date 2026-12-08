@@ -54,7 +54,7 @@ internal static class DuoClientChecks
             Require(authorization == "Authorization: Bearer " + Token, "The Duo token file did not produce the exact bearer header.");
             await WriteJsonAsync(stream, "[]");
             var state = await status.WaitAsync(TimeSpan.FromSeconds(5));
-            Require(state.Backend == "duo", "The local Duo status response was not accepted after authentication.");
+            Require(state.Backend == "core", "The local core status response was not accepted after authentication.");
         }
         finally
         {
@@ -71,8 +71,8 @@ internal static class DuoClientChecks
         {
             Environment.SetEnvironmentVariable("BACKDESK_BACKEND", null);
             var compatibility = BackendSelection.Load(settingsFile);
-            Require(compatibility.Backend == "duo" && compatibility.Source == "environment-endpoint",
-                "A loopback Duo endpoint no longer selects the experimental backend when no saved backend exists.");
+            Require(compatibility.Backend == "core" && compatibility.Source == "environment-endpoint",
+                "A loopback core endpoint no longer selects the core backend when no saved backend exists.");
 
             Environment.SetEnvironmentVariable("BACKDESK_DUO_ENDPOINT", null);
             new BackendSettings { Backend = "child", DuoEndpoint = "http://127.0.0.1:38299/", DuoTokenFile = "token-path" }.Save(settingsFile);
@@ -80,10 +80,10 @@ internal static class DuoClientChecks
             Require(child.Backend == "child" && child.Source == "file" && child.DuoEndpoint == "http://127.0.0.1:38299/",
                 "An explicit child selection did not win over the legacy Duo endpoint environment variable.");
 
-            new BackendSettings { Backend = "duo", DuoEndpoint = "http://127.0.0.1:38299/", DuoTokenFile = "token-path", DuoTemplate = "template-a", DuoCoreBundle = "bundle-path" }.Save(settingsFile);
-            var duo = BackendSelection.Load(settingsFile);
-            Require(duo.DuoSelected && duo.Source == "file" && duo.DuoTokenFile == "token-path" && duo.DuoTemplate == "template-a",
-                "A persisted Duo selection did not round-trip its endpoint, token file and template.");
+            new BackendSettings { Backend = "core", DuoEndpoint = "http://127.0.0.1:38299/", DuoTokenFile = "token-path", DuoTemplate = "template-a", DuoCoreBundle = "bundle-path" }.Save(settingsFile);
+            var core = BackendSelection.Load(settingsFile);
+            Require(core.CoreSelected && core.Source == "file" && core.DuoTokenFile == "token-path" && core.DuoTemplate == "template-a",
+                "A persisted core selection did not round-trip its endpoint, token file and template.");
             Require((BackendSettings.Load(settingsFile)).DuoCoreBundle == "bundle-path", "A persisted Duo selection did not round-trip its core bundle.");
 
             Environment.SetEnvironmentVariable("BACKDESK_BACKEND", "child");

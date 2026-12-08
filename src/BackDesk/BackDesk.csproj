@@ -19,4 +19,7 @@
     <EmbeddedResource Include="../../components/cua-driver.lock.json" LogicalName="BackDesk.DriverLock" />
     <InternalsVisibleTo Include="BackDesk.Checks" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
+  </ItemGroup>
 </Project>

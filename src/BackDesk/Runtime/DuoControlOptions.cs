@@ -22,7 +22,7 @@ internal sealed record DuoControlOptions
         {
             if (!Uri.TryCreate(value, UriKind.Absolute, out var parsed) ||
                 parsed.Scheme is not ("http" or "https") || !IsLoopback(parsed.Host))
-                endpointError = "BACKDESK_DUO_ENDPOINT 必须是 loopback HTTP/HTTPS 地址。";
+                endpointError = "BACKDESK_CORE_ENDPOINT 必须是 loopback HTTP/HTTPS 地址。";
             else endpoint = parsed;
         }
 
@@ -31,7 +31,7 @@ internal sealed record DuoControlOptions
         var tokenSource = "missing";
         try
         {
-            token = Environment.GetEnvironmentVariable("BACKDESK_DUO_TOKEN")?.Trim();
+            token = BackendSelection.CoreEnvironment("TOKEN")?.Trim();
             if (!string.IsNullOrWhiteSpace(token)) tokenSource = "environment";
             var tokenFile = selection.DuoTokenFile;
             if (string.IsNullOrWhiteSpace(token) && !string.IsNullOrWhiteSpace(tokenFile))
@@ -39,10 +39,10 @@ internal sealed record DuoControlOptions
                 token = File.ReadAllText(tokenFile).Trim();
                 tokenSource = "file";
             }
-            if (string.IsNullOrWhiteSpace(token)) tokenError = "Duo 后端需要 BACKDESK_DUO_TOKEN 或 BACKDESK_DUO_TOKEN_FILE。";
-            else if (!ValidToken(token)) tokenError = "Duo 控制令牌必须是 64 个十六进制字符。";
+            if (string.IsNullOrWhiteSpace(token)) tokenError = "core 后端需要 BACKDESK_CORE_TOKEN 或 BACKDESK_CORE_TOKEN_FILE。";
+            else if (!ValidToken(token)) tokenError = "core 控制令牌必须是 64 个十六进制字符。";
         }
-        catch (Exception error) { token = null; tokenError = "无法读取 Duo 控制令牌：" + error.Message; }
+        catch (Exception error) { token = null; tokenError = "无法读取 core 控制令牌：" + error.Message; }
         return new DuoControlOptions
         {
             EndpointConfigured = !string.IsNullOrWhiteSpace(value), Endpoint = endpoint, EndpointError = endpointError,

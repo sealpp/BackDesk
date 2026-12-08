@@ -151,31 +151,36 @@ MCP 重连后，请使用新的 Cua 工具会话，重新观察窗口并刷新�
 .\BackDesk.exe prepare-input | Out-Host
 ```
 
-### 实验性 Duo 后端
+### 实验性 SessionCore 后端
 
-默认后端仍是系统侵入性较低的 Child Session。实验性 Duo 后端可按用户环境显式切换，并随时切回：
+默认后端仍是系统侵入性较低的 Child Session。实验性 SessionCore 后端使用本机 SYSTEM 服务和 loopback 控制面，可按用户环境显式切换，并随时切回：
 
 ```powershell
 .\BackDesk.exe backend use child | Out-Host
-.\BackDesk.exe backend configure-duo --endpoint http://127.0.0.1:38299/ --token-file <令牌文件路径> | Out-Host
-.\BackDesk.exe backend use duo | Out-Host
+.\BackDesk.exe backend configure-core | Out-Host
+.\BackDesk.exe backend use core | Out-Host
 .\BackDesk.exe backend show | Out-Host
 ```
 
-`backend.json` 只保存后端选择、endpoint、token 文件路径、模板名和 DuoCore bundle 路径，不保存 token 内容。`BACKDESK_BACKEND`、`BACKDESK_DUO_ENDPOINT`、`BACKDESK_DUO_TOKEN`、`BACKDESK_DUO_TOKEN_FILE` 和 `BACKDESK_DUO_TEMPLATE` 可临时覆盖保存的配置。
+`backend.json` 只保存后端选择、endpoint、token 文件路径和模板名，不保存 token 内容。`BACKDESK_BACKEND`、`BACKDESK_CORE_ENDPOINT`、`BACKDESK_CORE_TOKEN`、`BACKDESK_CORE_TOKEN_FILE` 和 `BACKDESK_CORE_TEMPLATE` 可临时覆盖保存的配置；旧 `BACKDESK_DUO_*` 名称暂时仍作为兼容别名读取。
 
-实验性 DuoCore 生命周期入口已接入 CLI：
+SessionCore 生命周期入口已接入 CLI：
 
 ```powershell
-# 只读状态
-.\BackDesk.exe core status --bundle <agent-core-bundle路径> | Out-Host
+# 只读状态；普通用户可运行，不请求管理员权限
+.\BackDesk.exe core status | Out-Host
 
-# 需要在已提升的管理员 PowerShell 中运行；会修改本机服务、账号和终端服务配置
-.\BackDesk.exe core install --bundle <agent-core-bundle路径> | Out-Host
+# 会按需请求管理员权限，修改本机服务、程序目录、注册表和机器状态目录
+.\BackDesk.exe core install | Out-Host
 .\BackDesk.exe core uninstall | Out-Host
+
+# 普通用户可运行；只通过 loopback 控制面轮换本用户可读的 token 文件
+.\BackDesk.exe core rotate-token | Out-Host
 ```
 
-安装成功后 BackDesk 会记录控制面 endpoint、用户侧 token 文件和安装目录中的自包含 core bundle，并自动切换到 `duo`；卸载成功后自动切回 `child`。该路径仍处于实验阶段：离线 bundle 校验已覆盖脚本布局和反向排除项，但安装/卸载主机变更尚未作为发布级验收承诺。
+安装成功后 BackDesk 会记录控制面 endpoint 和用户侧 token 文件，并自动切换到 `core`；卸载成功后自动切回 `child`。安装完成后的普通启动和使用不需要管理员权限；只有安装、卸载以及后续系统配置修复/还原类管理操作需要按需提权。
+
+当前只完成第一生命周期切片：SYSTEM 服务、认证控制面、token 轮换、状态查看、安装/卸载和事务化回滚。ordinary-RDP 会话插件与 TermService shim 仍未完成，因此 `core` 后端暂时不能实际启动可用桌面；不要把这些未完成能力当作发布承诺。
 
 ## 登录与排障
 

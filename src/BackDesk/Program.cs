@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using BackDesk.Interop;
 using BackDesk.Mcp;
 using BackDesk.Runtime;
+using BackDesk.Runtime.SessionCore;
 using BackDesk.UI;
 
 namespace BackDesk;
@@ -17,6 +18,11 @@ internal static class Program
         {
             if (args.FirstOrDefault() == "worker") return WorkerLauncher.Run(args);
             if (args.FirstOrDefault() is "input-method-prepare" or "input-method-read") return ChildInputPreparation.Run(args);
+            if (args.FirstOrDefault() == "core-service")
+            {
+                SessionCoreServiceEntry.Run();
+                return 0;
+            }
             var options = Options.Parse(args);
             Paths.SetChannel(options.Channel);
             if (Paths.ParentSessionId == 0) throw new InvalidOperationException("Run BackDesk in your signed-in Windows session.");
@@ -96,7 +102,7 @@ internal static class Program
         if (options.Command == "version") { await stdout.WriteLineAsync("BackDesk " + BuildInfo.Version); return 0; }
         if (options.Command == "help")
         {
-            await stdout.WriteLineAsync("BackDesk [view|mcp|start|signin|status|stop|quit|doctor|backend|core|enable|config|prepare-input] [--channel NAME] [--json]\nview: open the monitor without starting a desktop\nsignin: open the account-password form inside the monitor\nmcp: serve tools over stdio; desktop starts on actual use\nstop: sign out the owned desktop; quit: stop and exit the host\nprepare-input: prefer an available system input method in the existing owned desktop\nenable: one-time Windows setup, may require elevation\nconfig: print Codex TOML, or generic JSON with --json\nbackend: show, use child|duo, or configure-duo --endpoint <loopback-uri> [--token-file <path>] [--template <name>] [--core-bundle <path>]\ncore: status [--bundle <path>] | install --bundle <path> | uninstall [--bundle <path>]\nBACKDESK_BACKEND: temporarily override the saved backend; BACKDESK_DUO_ENDPOINT/TOKEN/TOKEN_FILE/TEMPLATE temporarily override Duo settings");
+            await stdout.WriteLineAsync("BackDesk [view|mcp|start|signin|status|stop|quit|doctor|backend|core|enable|config|prepare-input] [--channel NAME] [--json]\nview: open the monitor without starting a desktop\nsignin: open the account-password form inside the monitor\nmcp: serve tools over stdio; desktop starts on actual use\nstop: sign out the owned desktop; quit: stop and exit the host\nprepare-input: prefer an available system input method in the existing owned desktop\nenable: one-time Windows setup, may require elevation\nconfig: print Codex TOML, or generic JSON with --json\nbackend: show, use child|core, or configure-core [--endpoint <loopback-uri>] [--token-file <path>] [--template <name>]\ncore: status | install | uninstall | rotate-token\nBACKDESK_BACKEND: temporarily override the saved backend; BACKDESK_CORE_ENDPOINT/TOKEN/TOKEN_FILE/TEMPLATE temporarily override core settings (BACKDESK_DUO_* names remain legacy aliases)");
             return 0;
         }
         if (options.Command == "backend") return await BackendCommand.RunAsync(options.Arguments, stdout, default);
@@ -159,13 +165,13 @@ internal static class Program
         else if (options.Command == "status") state = await selected.StatusAsync(default);
         else if (options.Command == "signin")
         {
-            if (selectedDuo is not null) throw new DesktopException("backend_unsupported", "Duo 后端使用普通 RDP 会话模板，不支持 Child Session 的 signin 命令。");
+            if (selectedDuo is not null) throw new DesktopException("backend_unsupported", "core 后端使用普通 RDP 会话模板，不支持 Child Session 的 signin 命令。");
             await ControlClient.EnsureHostAsync(default);
             state = (await ControlClient.RequestAsync("signin", 1000))!["state"]!.Deserialize<DesktopState>(Paths.Json)!;
         }
         else if (options.Command == "quit")
         {
-            if (selectedDuo is not null) throw new DesktopException("backend_unsupported", "Duo 后端没有 Child Session 宿主可退出；请使用 stop 释放当前 Agent 会话。");
+            if (selectedDuo is not null) throw new DesktopException("backend_unsupported", "core 后端没有 Child Session 宿主可退出；请使用 stop 释放当前 Agent 会话。");
             var response = await ControlClient.RequestAsync("quit");
             state = response is null ? await desktop.StopAsync(default) : response["state"]!.Deserialize<DesktopState>(Paths.Json)!;
         }

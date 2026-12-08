@@ -2,157 +2,71 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using BackDesk.Runtime;
+using BackDesk.Runtime.SessionCore;
 
 internal static class CoreCommandChecks
 {
     private const string Token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
 
-    internal static async Task StatusInvokesBundleManagerWithoutHostMutation()
+    internal static Task TokenFormatAndHash()
     {
-        var root = Path.Combine(Path.GetTempPath(), "backdesk-core-command-" + Guid.NewGuid().ToString("N"));
-        try
+        var token = SessionCoreTokens.NewToken();
+        Require(SessionCoreTokens.IsHexToken(token), "A generated SessionCore token is not 64 lowercase hex characters.");
+        Require(token != Token, "The generated token unexpectedly repeated the fixed test token.");
+        var hash = SessionCoreTokens.Sha256Hex(Token);
+        Require(hash.Length == 64 && SessionCoreTokens.IsHexToken(hash), "The SessionCore token hash is not normalized lowercase hex.");
+        Require(!hash.Contains(Token, StringComparison.Ordinal), "The token hash accidentally contains the plaintext token.");
+        foreach (var invalid in new[] { "", Token.ToUpperInvariant(), Token[..^1] + "g", Token + "0" })
         {
-            var tools = Directory.CreateDirectory(Path.Combine(root, "tools"));
-            var manager = Path.Combine(tools.FullName, "manage_agent_core.ps1");
-            File.WriteAllText(manager, "Write-Output '{\"installed\":false,\"fakeManager\":true}'\n");
-            using var output = new StringWriter();
-            var exit = await CoreCommand.RunAsync(["status", "--bundle", root], output, CancellationToken.None);
-            Require(exit == 0, "The fake core manager did not complete successfully.");
-            Require(output.ToString().Contains("fakeManager", StringComparison.Ordinal), "The core status output did not come from the bundle manager.");
+            var rejected = false;
+            try { SessionCoreTokens.Sha256Hex(invalid); }
+            catch (ArgumentException) { rejected = true; }
+            Require(rejected, "A malformed SessionCore token was accepted for hashing.");
         }
-        finally
+        return Task.CompletedTask;
+    }
+
+    internal static async Task LegacyBundleAndUpgradeArgumentsAreRejectedBeforeHostMutation()
+    {
+        foreach (var arguments in new[]
         {
-            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            new[] { "install", "--bundle", "unused" },
+            new[] { "uninstall", "--bundle", "unused" },
+            new[] { "upgrade" }
+        })
+        {
+            var rejected = false;
+            try { await CoreCommand.RunAsync(arguments, new StringWriter(), CancellationToken.None); }
+            catch (ArgumentException) { rejected = true; }
+            Require(rejected, "The legacy bundle/upgrade command shape was accepted by SessionCore.");
         }
     }
 
-    internal static async Task InstallRequiresBundleBeforePowerShell()
+    internal static async Task RotateTokenUsesControlPlaneWithoutTokenOutput()
     {
-        try
-        {
-            using var output = new StringWriter();
-            await CoreCommand.RunAsync(["install"], output, CancellationToken.None);
-            throw new InvalidOperationException("core install unexpectedly continued without a bundle");
-        }
-        catch (ArgumentException error)
-        {
-            Require(error.Message.Contains("--bundle", StringComparison.Ordinal), "core install did not explain the missing bundle argument");
-        }
-    }
-
-    internal static async Task InstallKeepsSourceBundleForLaterManagement()
-    {
-        var root = Path.Combine(Path.GetTempPath(), "backdesk-core-command-" + Guid.NewGuid().ToString("N"));
-        var settingsPath = BackendSettings.FilePath;
-        var originalSettings = File.Exists(settingsPath) ? File.ReadAllText(settingsPath) : null;
-        try
-        {
-            var tools = Directory.CreateDirectory(Path.Combine(root, "tools"));
-            var manager = Path.Combine(tools.FullName, "manage_agent_core.ps1");
-            var json = "{\"succeeded\":true,\"endpoint\":\"http://127.0.0.1:38299/\",\"tokenFile\":\"token-file\",\"coreBundle\":\"C:\\\\installed-core\"}";
-            File.WriteAllText(manager, "Write-Output '" + json.Replace("'", "''") + "'\n");
-            using var output = new StringWriter();
-            var exit = await CoreCommand.RunAsync(["install", "--bundle", root], output, CancellationToken.None);
-            Require(exit == 0, "The fake core install did not complete successfully.");
-            var settings = BackendSettings.Load();
-            Require(settings.Backend == "duo" && settings.DuoEndpoint == "http://127.0.0.1:38299/" && settings.DuoTokenFile == "token-file",
-                "The fake core install did not persist the Duo endpoint and token file.");
-            Require(settings.DuoCoreBundle == Path.GetFullPath(root), "core install replaced the source bundle with the removable installation directory.");
-        }
-        finally
-        {
-            if (originalSettings is null)
-            {
-                if (File.Exists(settingsPath)) File.Delete(settingsPath);
-            }
-            else File.WriteAllText(settingsPath, originalSettings);
-            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
-        }
-    }
-
-    internal static async Task UpgradeInvokesManagerAndRefreshesSourceBundle()
-    {
-        var root = Path.Combine(Path.GetTempPath(), "backdesk-core-command-" + Guid.NewGuid().ToString("N"));
-        var settingsPath = BackendSettings.FilePath;
-        var originalSettings = File.Exists(settingsPath) ? File.ReadAllText(settingsPath) : null;
-        try
-        {
-            var tools = Directory.CreateDirectory(Path.Combine(root, "tools"));
-            var manager = Path.Combine(tools.FullName, "manage_agent_core.ps1");
-            var json = "{\"succeeded\":true,\"operation\":\"upgrade\",\"endpoint\":\"http://127.0.0.1:38299/\",\"tokenFile\":\"token-file\",\"coreBundle\":\"C:\\\\installed-core\"}";
-            File.WriteAllText(manager, "Write-Output '" + json.Replace("'", "''") + "'\n");
-            using var output = new StringWriter();
-            var exit = await CoreCommand.RunAsync(["upgrade", "--bundle", root], output, CancellationToken.None);
-            Require(exit == 0, "The fake core upgrade did not complete successfully.");
-            var settings = BackendSettings.Load();
-            Require(settings.Backend == "duo" && settings.DuoEndpoint == "http://127.0.0.1:38299/" && settings.DuoTokenFile == "token-file",
-                "The fake core upgrade did not refresh the Duo endpoint and token file.");
-            Require(settings.DuoCoreBundle == Path.GetFullPath(root), "core upgrade did not retain the upgraded source bundle.");
-        }
-        finally
-        {
-            if (originalSettings is null)
-            {
-                if (File.Exists(settingsPath)) File.Delete(settingsPath);
-            }
-            else File.WriteAllText(settingsPath, originalSettings);
-            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
-        }
-    }
-
-    internal static async Task RotateTokenUsesControlPlaneWithoutBundleOrTokenOutput()
-    {
-        var tokenFile = Path.Combine(Path.GetTempPath(), "backdesk-rotate-token-" + Guid.NewGuid().ToString("N"));
-        var settingsPath = BackendSettings.FilePath;
-        var originalSettings = File.Exists(settingsPath) ? File.ReadAllText(settingsPath) : null;
-        var originalEndpoint = Environment.GetEnvironmentVariable("BACKDESK_DUO_ENDPOINT");
-        var originalToken = Environment.GetEnvironmentVariable("BACKDESK_DUO_TOKEN");
-        var originalTokenFile = Environment.GetEnvironmentVariable("BACKDESK_DUO_TOKEN_FILE");
+        var tokenFile = Path.Combine(Path.GetTempPath(), "backdesk-session-core-token-" + Guid.NewGuid().ToString("N"));
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         try
         {
-            File.WriteAllText(tokenFile, Token);
-            Environment.SetEnvironmentVariable("BACKDESK_DUO_ENDPOINT", null);
-            Environment.SetEnvironmentVariable("BACKDESK_DUO_TOKEN", null);
-            Environment.SetEnvironmentVariable("BACKDESK_DUO_TOKEN_FILE", null);
+            File.WriteAllText(tokenFile, Token + "\n");
             var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            new BackendSettings { Backend = "duo", DuoEndpoint = "http://127.0.0.1:" + port + "/", DuoTokenFile = tokenFile }.Save(settingsPath);
             using var output = new StringWriter();
-            var command = CoreCommand.RunAsync(["rotate-token"], output, CancellationToken.None);
+            var command = CoreCommand.RotateTokenAsync(output, new Uri("http://127.0.0.1:" + port + "/"), tokenFile, CancellationToken.None);
             using var connection = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5));
             using var stream = connection.GetStream();
             var request = await ReadHeadersAsync(stream);
-            Require(request.StartsWith("POST /api/control/token/rotate ", StringComparison.Ordinal), "core rotate-token did not call the rotation route");
-            Require(request.Contains("\r\nAuthorization: Bearer " + Token + "\r\n", StringComparison.Ordinal), "core rotate-token did not authenticate with the token file");
-            await WriteJsonAsync(stream, "{\"rotated\":true,\"tokenFile\":\"managed-token-file\",\"previousTokenRevoked\":true}");
-            Require(await command.WaitAsync(TimeSpan.FromSeconds(5)) == 0, "core rotate-token did not complete successfully");
+            Require(request.StartsWith("POST /api/control/token/rotate ", StringComparison.Ordinal), "core rotate-token did not call the rotation route.");
+            Require(request.Contains("\r\nAuthorization: Bearer " + Token + "\r\n", StringComparison.Ordinal), "core rotate-token did not authenticate with the token file.");
+            await WriteJsonAsync(stream, "{\"rotated\":true,\"tokenFile\":\"managed-token-file\"}");
+            Require(await command.WaitAsync(TimeSpan.FromSeconds(5)) == 0, "core rotate-token did not complete successfully.");
             Require(output.ToString().Contains("\"rotated\":true", StringComparison.Ordinal) && !output.ToString().Contains(Token, StringComparison.Ordinal),
-                "core rotate-token output did not preserve the service result or leaked the token");
-
-            Environment.SetEnvironmentVariable("BACKDESK_DUO_TOKEN", Token);
-            try
-            {
-                await CoreCommand.RunAsync(["rotate-token"], new StringWriter(), CancellationToken.None);
-                throw new InvalidOperationException("core rotate-token unexpectedly accepted an environment token");
-            }
-            catch (DesktopException error)
-            {
-                Require(error.Code == "duo_token_rotation_requires_file", "core rotate-token did not refuse environment-token authentication");
-            }
+                "core rotate-token output did not preserve the service result or leaked the token.");
         }
         finally
         {
             listener.Stop();
-            Environment.SetEnvironmentVariable("BACKDESK_DUO_ENDPOINT", originalEndpoint);
-            Environment.SetEnvironmentVariable("BACKDESK_DUO_TOKEN", originalToken);
-            Environment.SetEnvironmentVariable("BACKDESK_DUO_TOKEN_FILE", originalTokenFile);
-            if (originalSettings is null)
-            {
-                if (File.Exists(settingsPath)) File.Delete(settingsPath);
-            }
-            else File.WriteAllText(settingsPath, originalSettings);
             if (File.Exists(tokenFile)) File.Delete(tokenFile);
         }
     }
