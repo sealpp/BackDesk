@@ -162,7 +162,20 @@ MCP 重连后，请使用新的 Cua 工具会话，重新观察窗口并刷新�
 .\BackDesk.exe backend show | Out-Host
 ```
 
-`backend.json` 只保存后端选择、endpoint、token 文件路径和模板名，不保存 token 内容。`BACKDESK_BACKEND`、`BACKDESK_DUO_ENDPOINT`、`BACKDESK_DUO_TOKEN`、`BACKDESK_DUO_TOKEN_FILE` 和 `BACKDESK_DUO_TEMPLATE` 可临时覆盖保存的配置。Duo 后端要求外部 DuoCore 控制面已经安装并运行；当前 BackDesk 只管理和诊断本机连接配置，尚不负责安装或卸载 DuoCore。
+`backend.json` 只保存后端选择、endpoint、token 文件路径、模板名和 DuoCore bundle 路径，不保存 token 内容。`BACKDESK_BACKEND`、`BACKDESK_DUO_ENDPOINT`、`BACKDESK_DUO_TOKEN`、`BACKDESK_DUO_TOKEN_FILE` 和 `BACKDESK_DUO_TEMPLATE` 可临时覆盖保存的配置。
+
+实验性 DuoCore 生命周期入口已接入 CLI：
+
+```powershell
+# 只读状态
+.\BackDesk.exe core status --bundle <agent-core-bundle路径> | Out-Host
+
+# 需要在已提升的管理员 PowerShell 中运行；会修改本机服务、账号和终端服务配置
+.\BackDesk.exe core install --bundle <agent-core-bundle路径> | Out-Host
+.\BackDesk.exe core uninstall | Out-Host
+```
+
+安装成功后 BackDesk 会记录控制面 endpoint、用户侧 token 文件和安装目录中的自包含 core bundle，并自动切换到 `duo`；卸载成功后自动切回 `child`。该路径仍处于实验阶段：离线 bundle 校验已覆盖脚本布局和反向排除项，但安装/卸载主机变更尚未作为发布级验收承诺。
 
 ## 登录与排障
 

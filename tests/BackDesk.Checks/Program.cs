@@ -56,6 +56,8 @@ var checks = new (string Name, Func<Task> Run)[]
     ("Duo token configuration fails before any network request", DuoClientChecks.TokenConfiguration),
     ("Duo token file produces the exact bearer header", DuoClientChecks.TokenFileBearerHeader),
     ("backend selection persists child and Duo switching with environment overrides", DuoClientChecks.BackendSelectionPersistence),
+    ("core status invokes the bundle manager without host mutation", CoreCommandChecks.StatusInvokesBundleManagerWithoutHostMutation),
+    ("core install requires a bundle before PowerShell starts", CoreCommandChecks.InstallRequiresBundleBeforePowerShell),
     ("Duo diagnostics distinguish disabled, invalid, missing and unreachable configuration", DuoClientChecks.DiagnosticsConfiguration),
     ("Duo diagnostics probe reports an authenticated control plane", DuoClientChecks.DiagnosticsProbe)
 };

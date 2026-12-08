@@ -96,10 +96,11 @@ internal static class Program
         if (options.Command == "version") { await stdout.WriteLineAsync("BackDesk " + BuildInfo.Version); return 0; }
         if (options.Command == "help")
         {
-            await stdout.WriteLineAsync("BackDesk [view|mcp|start|signin|status|stop|quit|doctor|backend|enable|config|prepare-input] [--channel NAME] [--json]\nview: open the monitor without starting a desktop\nsignin: open the account-password form inside the monitor\nmcp: serve tools over stdio; desktop starts on actual use\nstop: sign out the owned desktop; quit: stop and exit the host\nprepare-input: prefer an available system input method in the existing owned desktop\nenable: one-time Windows setup, may require elevation\nconfig: print Codex TOML, or generic JSON with --json\nbackend: show, use child|duo, or configure-duo --endpoint <loopback-uri> [--token-file <path>] [--template <name>]\nBACKDESK_BACKEND: temporarily override the saved backend; BACKDESK_DUO_ENDPOINT/TOKEN/TOKEN_FILE/TEMPLATE temporarily override Duo settings");
+            await stdout.WriteLineAsync("BackDesk [view|mcp|start|signin|status|stop|quit|doctor|backend|core|enable|config|prepare-input] [--channel NAME] [--json]\nview: open the monitor without starting a desktop\nsignin: open the account-password form inside the monitor\nmcp: serve tools over stdio; desktop starts on actual use\nstop: sign out the owned desktop; quit: stop and exit the host\nprepare-input: prefer an available system input method in the existing owned desktop\nenable: one-time Windows setup, may require elevation\nconfig: print Codex TOML, or generic JSON with --json\nbackend: show, use child|duo, or configure-duo --endpoint <loopback-uri> [--token-file <path>] [--template <name>] [--core-bundle <path>]\ncore: status [--bundle <path>] | install --bundle <path> | uninstall [--bundle <path>]\nBACKDESK_BACKEND: temporarily override the saved backend; BACKDESK_DUO_ENDPOINT/TOKEN/TOKEN_FILE/TEMPLATE temporarily override Duo settings");
             return 0;
         }
         if (options.Command == "backend") return await BackendCommand.RunAsync(options.Arguments, stdout, default);
+        if (options.Command == "core") return await CoreCommand.RunAsync(options.Arguments, stdout, default);
         if (options.Command == "enable")
         {
             bool changed = Native.EnableChildSessions();
@@ -199,6 +200,7 @@ internal sealed record Options(string Command, string Channel, bool Json, string
                 case "--version": command = "version"; break;
                 case "--help" or "-h": command = "help"; break;
                 case "backend": command = "backend"; arguments = args[(i + 1)..]; i = args.Length; break;
+                case "core": command = "core"; arguments = args[(i + 1)..]; i = args.Length; break;
                 case "view" or "host" or "mcp" or "start" or "signin" or "status" or "stop" or "quit" or "doctor" or "enable" or "config" or "interop-check" or "prepare-input": command = args[i]; break;
                 default: throw new ArgumentException("Unknown argument: " + args[i]);
             }

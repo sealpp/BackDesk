@@ -34,7 +34,7 @@ internal static class BackendCommand
 
         if (arguments.Length != 0 && arguments[0] == "configure-duo")
         {
-            string? endpoint = null, tokenFile = null, template = null;
+            string? endpoint = null, tokenFile = null, template = null, coreBundle = null;
             for (int i = 1; i < arguments.Length; i++)
             {
                 string RequireValue()
@@ -47,6 +47,7 @@ internal static class BackendCommand
                     case "--endpoint": endpoint = RequireValue(); break;
                     case "--token-file": tokenFile = RequireValue(); break;
                     case "--template": template = RequireValue(); break;
+                    case "--core-bundle": coreBundle = RequireValue(); break;
                     default: throw new ArgumentException("Unknown backend argument: " + arguments[i]);
                 }
             }
@@ -54,9 +55,11 @@ internal static class BackendCommand
                 uri.Scheme is not ("http" or "https") || !DuoControlOptions.IsLoopback(uri.Host))
                 throw new ArgumentException("Duo endpoint must be a loopback HTTP/HTTPS address.");
             if (!string.IsNullOrWhiteSpace(tokenFile)) tokenFile = Path.GetFullPath(tokenFile);
-            var settings = (BackendSettings.Load() with
+            var existing = BackendSettings.Load();
+            var settings = (existing with
             {
-                Backend = "duo", DuoEndpoint = uri.ToString(), DuoTokenFile = tokenFile, DuoTemplate = template
+                Backend = "duo", DuoEndpoint = uri.ToString(), DuoTokenFile = tokenFile, DuoTemplate = template,
+                DuoCoreBundle = string.IsNullOrWhiteSpace(coreBundle) ? existing.DuoCoreBundle : Path.GetFullPath(coreBundle)
             });
             settings.Save();
             await stdout.WriteLineAsync(JsonSerializer.Serialize(new
@@ -66,12 +69,13 @@ internal static class BackendCommand
                 endpoint = settings.DuoEndpoint,
                 tokenFile = settings.DuoTokenFile,
                 template = settings.DuoTemplate,
+                coreBundle = settings.DuoCoreBundle,
                 tokenStored = false,
                 settingsFile = BackendSettings.FilePath
             }, Paths.Json)).ConfigureAwait(false);
             return 0;
         }
 
-        throw new ArgumentException("Backend expects: show | use child|duo | configure-duo --endpoint <loopback-uri> [--token-file <path>] [--template <name>]");
+        throw new ArgumentException("Backend expects: show | use child|duo | configure-duo --endpoint <loopback-uri> [--token-file <path>] [--template <name>] [--core-bundle <path>]");
     }
 }

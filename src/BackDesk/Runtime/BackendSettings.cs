@@ -6,6 +6,7 @@ internal sealed record BackendSettings
     public string? DuoEndpoint { get; init; }
     public string? DuoTokenFile { get; init; }
     public string? DuoTemplate { get; init; }
+    public string? DuoCoreBundle { get; init; }
 
     internal static string FilePath => Path.Combine(Paths.StateDirectory, "backend.json");
 

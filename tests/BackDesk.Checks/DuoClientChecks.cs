@@ -80,10 +80,11 @@ internal static class DuoClientChecks
             Require(child.Backend == "child" && child.Source == "file" && child.DuoEndpoint == "http://127.0.0.1:38299/",
                 "An explicit child selection did not win over the legacy Duo endpoint environment variable.");
 
-            new BackendSettings { Backend = "duo", DuoEndpoint = "http://127.0.0.1:38299/", DuoTokenFile = "token-path", DuoTemplate = "template-a" }.Save(settingsFile);
+            new BackendSettings { Backend = "duo", DuoEndpoint = "http://127.0.0.1:38299/", DuoTokenFile = "token-path", DuoTemplate = "template-a", DuoCoreBundle = "bundle-path" }.Save(settingsFile);
             var duo = BackendSelection.Load(settingsFile);
             Require(duo.DuoSelected && duo.Source == "file" && duo.DuoTokenFile == "token-path" && duo.DuoTemplate == "template-a",
                 "A persisted Duo selection did not round-trip its endpoint, token file and template.");
+            Require((BackendSettings.Load(settingsFile)).DuoCoreBundle == "bundle-path", "A persisted Duo selection did not round-trip its core bundle.");
 
             Environment.SetEnvironmentVariable("BACKDESK_BACKEND", "child");
             var overridden = BackendSelection.Load(settingsFile);
