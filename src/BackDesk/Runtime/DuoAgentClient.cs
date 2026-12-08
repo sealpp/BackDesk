@@ -19,50 +19,43 @@ internal sealed class DuoAgentClient : IAsyncDisposable
     private readonly HttpClient http;
     private readonly string agentId = "backdesk-" + Guid.NewGuid().ToString("N");
     private readonly string? template;
+    private readonly string? endpointError;
     private readonly string? controlTokenError;
     private long requestId;
     private Snapshot? snapshot;
     private int disposed;
 
-    private DuoAgentClient(Uri endpoint, string? template, string? controlToken, string? controlTokenError)
+    private DuoAgentClient(Uri endpoint, string? template, string? controlToken, string? endpointError, string? controlTokenError)
     {
         http = new HttpClient { BaseAddress = endpoint, Timeout = TimeSpan.FromMinutes(3) };
         if (controlToken is not null) http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", controlToken);
         this.template = template;
+        this.endpointError = endpointError;
         this.controlTokenError = controlTokenError;
     }
 
     internal static DuoAgentClient? TryCreate()
     {
-        var value = Environment.GetEnvironmentVariable("BACKDESK_DUO_ENDPOINT");
-        if (string.IsNullOrWhiteSpace(value) || !Uri.TryCreate(value, UriKind.Absolute, out var endpoint) ||
-            endpoint.Scheme is not ("http" or "https") || !IsLoopback(endpoint.Host)) return null;
-        string? token = null;
-        string? tokenError = null;
-        try
+        var options = DuoControlOptions.Load();
+        if (options.Endpoint is null)
         {
-            token = Environment.GetEnvironmentVariable("BACKDESK_DUO_TOKEN")?.Trim();
-            var tokenFile = Environment.GetEnvironmentVariable("BACKDESK_DUO_TOKEN_FILE");
-            if (string.IsNullOrWhiteSpace(token) && !string.IsNullOrWhiteSpace(tokenFile))
-                token = File.ReadAllText(tokenFile).Trim();
-            if (string.IsNullOrWhiteSpace(token)) tokenError = "Duo 后端需要 BACKDESK_DUO_TOKEN 或 BACKDESK_DUO_TOKEN_FILE。";
-            else if (!ValidToken(token)) tokenError = "Duo 控制令牌必须是 64 个十六进制字符。";
+            if (options.EndpointError is null) return null;
+            return new DuoAgentClient(new Uri("http://127.0.0.1/"), Environment.GetEnvironmentVariable("BACKDESK_DUO_TEMPLATE"),
+                null, options.EndpointError, null);
         }
-        catch (Exception error) { token = null; tokenError = "无法读取 Duo 控制令牌：" + error.Message; }
-        return new DuoAgentClient(endpoint, Environment.GetEnvironmentVariable("BACKDESK_DUO_TEMPLATE"),
-            tokenError is null ? token : null, tokenError);
+        return new DuoAgentClient(options.Endpoint, Environment.GetEnvironmentVariable("BACKDESK_DUO_TEMPLATE"),
+            options.HasValidToken ? options.Token : null, null, options.TokenError);
     }
 
-    private static bool ValidToken(string token) => token.Length == 64 && token.All(Uri.IsHexDigit);
-
-    private void RequireControlToken()
+    private void RequireValidConfiguration()
     {
+        if (endpointError is not null) throw new DesktopException("duo_control_endpoint_invalid", endpointError);
         if (controlTokenError is not null) throw new DesktopException("duo_control_token_missing", controlTokenError);
     }
 
     internal async Task<DesktopState> StatusAsync(CancellationToken cancel)
     {
-        RequireControlToken();
+        RequireValidConfiguration();
         var response = await http.GetAsync("api/agents", cancel).ConfigureAwait(false);
         await EnsureSuccessAsync(response, cancel).ConfigureAwait(false);
         var values = await response.Content.ReadFromJsonAsync<Snapshot[]>(Paths.Json, cancel).ConfigureAwait(false) ?? [];
@@ -73,7 +66,7 @@ internal sealed class DuoAgentClient : IAsyncDisposable
     internal async Task<DesktopState> StartAsync(CancellationToken cancel)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
-        RequireControlToken();
+        RequireValidConfiguration();
         var body = template is null ? null : JsonContent.Create(new { template });
         using var response = await http.PostAsync("api/agents/" + Uri.EscapeDataString(agentId) + "/start", body, cancel).ConfigureAwait(false);
         await EnsureSuccessAsync(response, cancel).ConfigureAwait(false);
@@ -92,7 +85,7 @@ internal sealed class DuoAgentClient : IAsyncDisposable
     internal async Task<DesktopState> StopAsync(CancellationToken cancel)
     {
         if (snapshot is null) return new DesktopState { Backend = "duo", AgentId = agentId, Message = "桌面已结束", RequiresExplicitStart = true };
-        RequireControlToken();
+        RequireValidConfiguration();
         using var response = await http.PostAsync("api/agents/" + Uri.EscapeDataString(agentId) + "/stop", null, cancel).ConfigureAwait(false);
         await EnsureSuccessAsync(response, cancel).ConfigureAwait(false);
         snapshot = null;
@@ -131,7 +124,7 @@ internal sealed class DuoAgentClient : IAsyncDisposable
 
     private async Task SendNotificationAsync(string method, CancellationToken cancel)
     {
-        RequireControlToken();
+        RequireValidConfiguration();
         var request = new JsonObject { ["jsonrpc"] = "2.0", ["method"] = method };
         using var response = await http.PostAsync("api/agents/" + Uri.EscapeDataString(agentId) + "/rpc",
             new ByteArrayContent(Encoding.UTF8.GetBytes(request.ToJsonString())), cancel).ConfigureAwait(false);
@@ -140,7 +133,7 @@ internal sealed class DuoAgentClient : IAsyncDisposable
 
     private async Task<JsonObject> SendRawAsync(JsonObject request, CancellationToken cancel)
     {
-        RequireControlToken();
+        RequireValidConfiguration();
         using var content = new ByteArrayContent(Encoding.UTF8.GetBytes(request.ToJsonString()));
         content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
         using var response = await http.PostAsync("api/agents/" + Uri.EscapeDataString(agentId) + "/rpc", content, cancel).ConfigureAwait(false);
@@ -166,9 +159,6 @@ internal sealed class DuoAgentClient : IAsyncDisposable
         var text = await response.Content.ReadAsStringAsync(cancel).ConfigureAwait(false);
         throw new DesktopException("duo_control_failed", $"DuoCore control request failed ({(int)response.StatusCode}): {text}");
     }
-
-    private static bool IsLoopback(string host) => string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
-        || IPAddress.TryParse(host, out var address) && IPAddress.IsLoopback(address);
 
     public async ValueTask DisposeAsync()
     {

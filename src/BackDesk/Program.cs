@@ -110,6 +110,7 @@ internal static class Program
             string? componentError = null;
             try { await DriverDeployment.VerifyAsync(); } catch (Exception error) { componentError = error is DesktopException known ? known.Code : error.GetType().Name; }
             var status = await desktop.StatusAsync(default);
+            var duoBackend = await DuoBackendDiagnostics.InspectAsync(default);
             await stdout.WriteLineAsync(JsonSerializer.Serialize(new
             {
                 backdeskVersion = BuildInfo.Version,
@@ -120,12 +121,16 @@ internal static class Program
                 driverVersion = DriverDeployment.Lock.Version,
                 driverVerified = componentError is null,
                 componentError,
+                duoBackend,
                 logFile = Log.FilePath,
                 logWriteError = Log.LastWriteError,
                 lastStartupFailure = Paths.Read<StartupFailure>(Paths.FailureFile),
                 desktop = status
             }, Paths.Json));
-            return componentError is null && Native.ChildSessionsEnabled() ? 0 : 1;
+            var backendReady = !duoBackend.EndpointConfigured ? Native.ChildSessionsEnabled() :
+                duoBackend.EndpointError is null && duoBackend.TokenError is null && duoBackend.ControlAuthenticated == true &&
+                duoBackend.ControlError is null;
+            return componentError is null && backendReady ? 0 : 1;
         }
         if (options.Command == "prepare-input")
         {

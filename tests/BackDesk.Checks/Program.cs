@@ -54,7 +54,9 @@ var checks = new (string Name, Func<Task> Run)[]
     ("observer resize preserves session settings and follows actual desktop dimensions", ObserverResize),
     ("the upscaling button preserves session state and remembers the local preference", () => OnSta(CheckObserverUpscaling)),
     ("Duo token configuration fails before any network request", DuoClientChecks.TokenConfiguration),
-    ("Duo token file produces the exact bearer header", DuoClientChecks.TokenFileBearerHeader)
+    ("Duo token file produces the exact bearer header", DuoClientChecks.TokenFileBearerHeader),
+    ("Duo diagnostics distinguish disabled, invalid, missing and unreachable configuration", DuoClientChecks.DiagnosticsConfiguration),
+    ("Duo diagnostics probe reports an authenticated control plane", DuoClientChecks.DiagnosticsProbe)
 };
 foreach (var (name, run) in checks) { await run(); Console.WriteLine("PASS " + name); }
 Console.WriteLine($"{checks.Length} checks passed. No desktop was created and no input was injected. Credential tests use an isolated synthetic entry.");

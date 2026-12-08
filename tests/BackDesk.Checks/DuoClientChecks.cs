@@ -24,6 +24,14 @@ internal static class DuoClientChecks
             var error = await ExpectDesktopError(client);
             Require(error.Code == "duo_control_token_missing", "A malformed Duo control token did not fail before the network request.");
         }
+
+        Environment.SetEnvironmentVariable("BACKDESK_DUO_ENDPOINT", "http://192.0.2.1:8080/");
+        Environment.SetEnvironmentVariable("BACKDESK_DUO_TOKEN", Token);
+        await using (var client = DuoAgentClient.TryCreate() ?? throw new InvalidOperationException("An invalid explicit Duo endpoint was silently ignored."))
+        {
+            var error = await ExpectDesktopError(client);
+            Require(error.Code == "duo_control_endpoint_invalid", "A non-loopback Duo endpoint did not fail before backend selection or network use.");
+        }
     }
 
     internal static async Task TokenFileBearerHeader()
@@ -41,21 +49,10 @@ internal static class DuoClientChecks
             var status = client.StatusAsync(CancellationToken.None);
             using var connection = await accept.WaitAsync(TimeSpan.FromSeconds(5));
             using var stream = connection.GetStream();
-            var headerBytes = new List<byte>();
-            var buffer = new byte[1];
-            while (!EndsWithDoubleCrlf(headerBytes))
-            {
-                var read = await stream.ReadAsync(buffer).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
-                Require(read == 1, "The Duo status request ended before its headers completed.");
-                headerBytes.Add(buffer[0]);
-            }
-            var request = Encoding.ASCII.GetString(headerBytes.ToArray());
+            var request = await ReadHeadersAsync(stream);
             var authorization = request.Split("\r\n").FirstOrDefault(line => line.StartsWith("Authorization:", StringComparison.OrdinalIgnoreCase));
             Require(authorization == "Authorization: Bearer " + Token, "The Duo token file did not produce the exact bearer header.");
-            var body = "[]"u8.ToArray();
-            var response = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.Length + "\r\nConnection: close\r\n\r\n");
-            await stream.WriteAsync(response);
-            await stream.WriteAsync(body);
+            await WriteJsonAsync(stream, "[]");
             var state = await status.WaitAsync(TimeSpan.FromSeconds(5));
             Require(state.Backend == "duo", "The local Duo status response was not accepted after authentication.");
         }
@@ -66,6 +63,54 @@ internal static class DuoClientChecks
         }
     }
 
+    internal static async Task DiagnosticsConfiguration()
+    {
+        using var environment = new EnvironmentScope("", null, null);
+        var disabled = await DuoBackendDiagnostics.InspectAsync(CancellationToken.None);
+        Require(!disabled.EndpointConfigured && disabled.TokenError is null && !disabled.ProbeAttempted,
+            "An absent Duo endpoint was reported as a token configuration error.");
+
+        Environment.SetEnvironmentVariable("BACKDESK_DUO_ENDPOINT", "http://192.0.2.1:8080/");
+        var invalid = await DuoBackendDiagnostics.InspectAsync(CancellationToken.None);
+        Require(invalid.EndpointConfigured && invalid.Endpoint is null && invalid.EndpointError is not null && !invalid.ProbeAttempted,
+            "A non-loopback Duo endpoint did not produce a configuration diagnostic.");
+
+        Environment.SetEnvironmentVariable("BACKDESK_DUO_ENDPOINT", "http://127.0.0.1:9/");
+        var missingToken = await DuoBackendDiagnostics.InspectAsync(CancellationToken.None);
+        Require(missingToken.Endpoint is not null && missingToken.TokenError is not null && !missingToken.ProbeAttempted,
+            "A missing Duo token did not suppress the network probe.");
+
+        Environment.SetEnvironmentVariable("BACKDESK_DUO_TOKEN", Token);
+        var unreachable = await DuoBackendDiagnostics.InspectAsync(CancellationToken.None);
+        Require(unreachable.ProbeAttempted && unreachable.ControlReachable == false && unreachable.ControlAuthenticated is null,
+            "An unreachable Duo control plane was not distinguished from an authentication failure.");
+    }
+
+    internal static async Task DiagnosticsProbe()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            using var environment = new EnvironmentScope("http://127.0.0.1:" + port + "/", Token, null);
+            var accept = listener.AcceptTcpClientAsync();
+            var inspect = DuoBackendDiagnostics.InspectAsync(CancellationToken.None);
+            using var connection = await accept.WaitAsync(TimeSpan.FromSeconds(5));
+            using var stream = connection.GetStream();
+            var request = await ReadHeadersAsync(stream);
+            Require(request.Contains("\r\nAuthorization: Bearer " + Token + "\r\n", StringComparison.Ordinal),
+                "The Duo diagnostics probe did not use the configured bearer token.");
+            await WriteJsonAsync(stream, "[{},{}]");
+            var diagnostic = await inspect.WaitAsync(TimeSpan.FromSeconds(5));
+            Require(diagnostic.ProbeAttempted && diagnostic.ControlReachable == true && diagnostic.ControlAuthenticated == true &&
+                diagnostic.ControlStatus == 200 && diagnostic.AgentCount == 2 && diagnostic.ControlError is null &&
+                diagnostic.TokenSource == "environment",
+                "The Duo diagnostics probe did not report an authenticated control plane.");
+        }
+        finally { listener.Stop(); }
+    }
+
     private static async Task<DesktopException> ExpectDesktopError(DuoAgentClient client)
     {
         try
@@ -74,6 +119,27 @@ internal static class DuoClientChecks
             throw new InvalidOperationException("The Duo status request unexpectedly succeeded.");
         }
         catch (DesktopException error) { return error; }
+    }
+
+    private static async Task<string> ReadHeadersAsync(NetworkStream stream)
+    {
+        var headerBytes = new List<byte>();
+        var buffer = new byte[1];
+        while (!EndsWithDoubleCrlf(headerBytes))
+        {
+            var read = await stream.ReadAsync(buffer).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            Require(read == 1, "The Duo request ended before its headers completed.");
+            headerBytes.Add(buffer[0]);
+        }
+        return Encoding.ASCII.GetString(headerBytes.ToArray());
+    }
+
+    private static async Task WriteJsonAsync(NetworkStream stream, string body)
+    {
+        var bodyBytes = Encoding.UTF8.GetBytes(body);
+        var response = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + bodyBytes.Length + "\r\nConnection: close\r\n\r\n");
+        await stream.WriteAsync(response);
+        await stream.WriteAsync(bodyBytes);
     }
 
     private static bool EndsWithDoubleCrlf(List<byte> bytes)
