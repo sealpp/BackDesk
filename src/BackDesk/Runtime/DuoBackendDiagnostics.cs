@@ -6,6 +6,9 @@ namespace BackDesk.Runtime;
 
 internal sealed record DuoBackendDiagnostic
 {
+    public string Backend { get; init; } = "child";
+    public string BackendSource { get; init; } = "default";
+    public string? BackendConfigurationError { get; init; }
     public bool EndpointConfigured { get; init; }
     public string? Endpoint { get; init; }
     public string? EndpointError { get; init; }
@@ -23,16 +26,20 @@ internal static class DuoBackendDiagnostics
 {
     internal static async Task<DuoBackendDiagnostic> InspectAsync(CancellationToken cancel)
     {
-        var options = DuoControlOptions.Load();
+        var selection = BackendSelection.Load();
+        var options = DuoControlOptions.Load(selection);
         var result = new DuoBackendDiagnostic
         {
+            Backend = selection.Backend,
+            BackendSource = selection.Source,
+            BackendConfigurationError = selection.ConfigurationError,
             EndpointConfigured = options.EndpointConfigured,
             Endpoint = options.Endpoint?.ToString(),
             EndpointError = options.EndpointError,
             TokenSource = options.TokenSource,
-            TokenError = options.EndpointConfigured ? options.TokenError : null
+            TokenError = selection.DuoSelected && options.EndpointConfigured ? options.TokenError : null
         };
-        if (options.Endpoint is null || !options.HasValidToken) return result;
+        if (!selection.DuoSelected || options.Endpoint is null || !options.HasValidToken) return result;
 
         using var client = new HttpClient { BaseAddress = options.Endpoint, Timeout = TimeSpan.FromSeconds(3) };
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", options.Token);

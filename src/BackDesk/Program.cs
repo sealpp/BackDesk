@@ -96,9 +96,10 @@ internal static class Program
         if (options.Command == "version") { await stdout.WriteLineAsync("BackDesk " + BuildInfo.Version); return 0; }
         if (options.Command == "help")
         {
-            await stdout.WriteLineAsync("BackDesk [view|mcp|start|signin|status|stop|quit|doctor|enable|config|prepare-input] [--channel NAME] [--json]\nview: open the monitor without starting a desktop\nsignin: open the account-password form inside the monitor\nmcp: serve tools over stdio; desktop starts on actual use\nstop: sign out the owned desktop; quit: stop and exit the host\nprepare-input: prefer an available system input method in the existing owned desktop\nenable: one-time Windows setup, may require elevation\nconfig: print Codex TOML, or generic JSON with --json\nBACKDESK_DUO_ENDPOINT: opt into the loopback DuoCore per-Agent session backend; use BACKDESK_DUO_TOKEN or BACKDESK_DUO_TOKEN_FILE for its local bearer token");
+            await stdout.WriteLineAsync("BackDesk [view|mcp|start|signin|status|stop|quit|doctor|backend|enable|config|prepare-input] [--channel NAME] [--json]\nview: open the monitor without starting a desktop\nsignin: open the account-password form inside the monitor\nmcp: serve tools over stdio; desktop starts on actual use\nstop: sign out the owned desktop; quit: stop and exit the host\nprepare-input: prefer an available system input method in the existing owned desktop\nenable: one-time Windows setup, may require elevation\nconfig: print Codex TOML, or generic JSON with --json\nbackend: show, use child|duo, or configure-duo --endpoint <loopback-uri> [--token-file <path>] [--template <name>]\nBACKDESK_BACKEND: temporarily override the saved backend; BACKDESK_DUO_ENDPOINT/TOKEN/TOKEN_FILE/TEMPLATE temporarily override Duo settings");
             return 0;
         }
+        if (options.Command == "backend") return await BackendCommand.RunAsync(options.Arguments, stdout, default);
         if (options.Command == "enable")
         {
             bool changed = Native.EnableChildSessions();
@@ -127,9 +128,9 @@ internal static class Program
                 lastStartupFailure = Paths.Read<StartupFailure>(Paths.FailureFile),
                 desktop = status
             }, Paths.Json));
-            var backendReady = !duoBackend.EndpointConfigured ? Native.ChildSessionsEnabled() :
-                duoBackend.EndpointError is null && duoBackend.TokenError is null && duoBackend.ControlAuthenticated == true &&
-                duoBackend.ControlError is null;
+            var backendReady = duoBackend.Backend == "child" ? Native.ChildSessionsEnabled() :
+                duoBackend.BackendConfigurationError is null && duoBackend.EndpointError is null && duoBackend.TokenError is null &&
+                duoBackend.ControlAuthenticated == true && duoBackend.ControlError is null;
             return componentError is null && backendReady ? 0 : 1;
         }
         if (options.Command == "prepare-input")
@@ -149,17 +150,21 @@ internal static class Program
             await stdout.WriteLineAsync(JsonSerializer.Serialize(result, Paths.Json));
             return 0;
         }
+        await using var selectedDuo = options.Command is "start" or "status" or "stop" or "signin" or "quit" ? DuoAgentClient.TryCreate() : null;
+        IDesktopClient selected = selectedDuo is not null ? selectedDuo : desktop;
         DesktopState state;
-        if (options.Command == "start") state = await desktop.StartAsync(default);
-        else if (options.Command == "stop") state = await desktop.StopAsync(default);
-        else if (options.Command == "status") state = await desktop.StatusAsync(default);
+        if (options.Command == "start") state = await selected.StartAsync(default);
+        else if (options.Command == "stop") state = await selected.StopAsync(default);
+        else if (options.Command == "status") state = await selected.StatusAsync(default);
         else if (options.Command == "signin")
         {
+            if (selectedDuo is not null) throw new DesktopException("backend_unsupported", "Duo 后端使用普通 RDP 会话模板，不支持 Child Session 的 signin 命令。");
             await ControlClient.EnsureHostAsync(default);
             state = (await ControlClient.RequestAsync("signin", 1000))!["state"]!.Deserialize<DesktopState>(Paths.Json)!;
         }
         else if (options.Command == "quit")
         {
+            if (selectedDuo is not null) throw new DesktopException("backend_unsupported", "Duo 后端没有 Child Session 宿主可退出；请使用 stop 释放当前 Agent 会话。");
             var response = await ControlClient.RequestAsync("quit");
             state = response is null ? await desktop.StopAsync(default) : response["state"]!.Deserialize<DesktopState>(Paths.Json)!;
         }
@@ -177,12 +182,13 @@ internal static class Program
     }
 }
 
-internal sealed record Options(string Command, string Channel, bool Json)
+internal sealed record Options(string Command, string Channel, bool Json, string[] Arguments)
 {
     internal static Options Parse(string[] args)
     {
         string command = "view", channel = "main";
         bool json = false;
+        string[] arguments = [];
         foreach (string value in args.Where(x => x.IndexOf('\0') >= 0)) throw new ArgumentException("Invalid argument.");
         for (int i = 0; i < args.Length; i++)
         {
@@ -192,10 +198,11 @@ internal sealed record Options(string Command, string Channel, bool Json)
                 case "--json": json = true; break;
                 case "--version": command = "version"; break;
                 case "--help" or "-h": command = "help"; break;
+                case "backend": command = "backend"; arguments = args[(i + 1)..]; i = args.Length; break;
                 case "view" or "host" or "mcp" or "start" or "signin" or "status" or "stop" or "quit" or "doctor" or "enable" or "config" or "interop-check" or "prepare-input": command = args[i]; break;
                 default: throw new ArgumentException("Unknown argument: " + args[i]);
             }
         }
-        return new(command, channel, json);
+        return new(command, channel, json, arguments);
     }
 }

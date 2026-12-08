@@ -63,6 +63,45 @@ internal static class DuoClientChecks
         }
     }
 
+    internal static Task BackendSelectionPersistence()
+    {
+        var settingsFile = Path.Combine(Path.GetTempPath(), "backdesk-backend-" + Guid.NewGuid().ToString("N") + ".json");
+        using var environment = new EnvironmentScope("http://127.0.0.1:9/", null, null);
+        try
+        {
+            Environment.SetEnvironmentVariable("BACKDESK_BACKEND", null);
+            var compatibility = BackendSelection.Load(settingsFile);
+            Require(compatibility.Backend == "duo" && compatibility.Source == "environment-endpoint",
+                "A loopback Duo endpoint no longer selects the experimental backend when no saved backend exists.");
+
+            Environment.SetEnvironmentVariable("BACKDESK_DUO_ENDPOINT", null);
+            new BackendSettings { Backend = "child", DuoEndpoint = "http://127.0.0.1:38299/", DuoTokenFile = "token-path" }.Save(settingsFile);
+            var child = BackendSelection.Load(settingsFile);
+            Require(child.Backend == "child" && child.Source == "file" && child.DuoEndpoint == "http://127.0.0.1:38299/",
+                "An explicit child selection did not win over the legacy Duo endpoint environment variable.");
+
+            new BackendSettings { Backend = "duo", DuoEndpoint = "http://127.0.0.1:38299/", DuoTokenFile = "token-path", DuoTemplate = "template-a" }.Save(settingsFile);
+            var duo = BackendSelection.Load(settingsFile);
+            Require(duo.DuoSelected && duo.Source == "file" && duo.DuoTokenFile == "token-path" && duo.DuoTemplate == "template-a",
+                "A persisted Duo selection did not round-trip its endpoint, token file and template.");
+
+            Environment.SetEnvironmentVariable("BACKDESK_BACKEND", "child");
+            var overridden = BackendSelection.Load(settingsFile);
+            Require(overridden.Backend == "child" && overridden.Source == "environment",
+                "BACKDESK_BACKEND did not temporarily override the persisted Duo selection.");
+
+            Environment.SetEnvironmentVariable("BACKDESK_BACKEND", "invalid");
+            var invalid = BackendSelection.Load(settingsFile);
+            Require(invalid.ConfigurationError is not null, "An invalid BACKDESK_BACKEND value did not produce a configuration error.");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("BACKDESK_BACKEND", null);
+            if (File.Exists(settingsFile)) File.Delete(settingsFile);
+        }
+        return Task.CompletedTask;
+    }
+
     internal static async Task DiagnosticsConfiguration()
     {
         using var environment = new EnvironmentScope("", null, null);

@@ -151,6 +151,19 @@ MCP 重连后，请使用新的 Cua 工具会话，重新观察窗口并刷新�
 .\BackDesk.exe prepare-input | Out-Host
 ```
 
+### 实验性 Duo 后端
+
+默认后端仍是系统侵入性较低的 Child Session。实验性 Duo 后端可按用户环境显式切换，并随时切回：
+
+```powershell
+.\BackDesk.exe backend use child | Out-Host
+.\BackDesk.exe backend configure-duo --endpoint http://127.0.0.1:38299/ --token-file <令牌文件路径> | Out-Host
+.\BackDesk.exe backend use duo | Out-Host
+.\BackDesk.exe backend show | Out-Host
+```
+
+`backend.json` 只保存后端选择、endpoint、token 文件路径和模板名，不保存 token 内容。`BACKDESK_BACKEND`、`BACKDESK_DUO_ENDPOINT`、`BACKDESK_DUO_TOKEN`、`BACKDESK_DUO_TOKEN_FILE` 和 `BACKDESK_DUO_TEMPLATE` 可临时覆盖保存的配置。Duo 后端要求外部 DuoCore 控制面已经安装并运行；当前 BackDesk 只管理和诊断本机连接配置，尚不负责安装或卸载 DuoCore。
+
 ## 登录与排障
 
 BackDesk 关闭系统原生凭据弹窗。自动登录不可用时，在监视器内使用账户密码登录；后台请求不会主动弹出登录窗口，也不会在失败后循环尝试密码。

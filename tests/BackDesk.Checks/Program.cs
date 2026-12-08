@@ -55,6 +55,7 @@ var checks = new (string Name, Func<Task> Run)[]
     ("the upscaling button preserves session state and remembers the local preference", () => OnSta(CheckObserverUpscaling)),
     ("Duo token configuration fails before any network request", DuoClientChecks.TokenConfiguration),
     ("Duo token file produces the exact bearer header", DuoClientChecks.TokenFileBearerHeader),
+    ("backend selection persists child and Duo switching with environment overrides", DuoClientChecks.BackendSelectionPersistence),
     ("Duo diagnostics distinguish disabled, invalid, missing and unreachable configuration", DuoClientChecks.DiagnosticsConfiguration),
     ("Duo diagnostics probe reports an authenticated control plane", DuoClientChecks.DiagnosticsProbe)
 };

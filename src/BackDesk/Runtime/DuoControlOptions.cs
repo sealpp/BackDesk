@@ -12,9 +12,10 @@ internal sealed record DuoControlOptions
     internal string TokenSource { get; private init; } = "missing";
     internal bool HasValidToken => Token is not null && TokenError is null;
 
-    internal static DuoControlOptions Load()
+    internal static DuoControlOptions Load(BackendSelection? selection = null)
     {
-        var value = Environment.GetEnvironmentVariable("BACKDESK_DUO_ENDPOINT");
+        selection ??= BackendSelection.Load();
+        var value = selection.DuoEndpoint;
         Uri? endpoint = null;
         string? endpointError = null;
         if (!string.IsNullOrWhiteSpace(value))
@@ -32,7 +33,7 @@ internal sealed record DuoControlOptions
         {
             token = Environment.GetEnvironmentVariable("BACKDESK_DUO_TOKEN")?.Trim();
             if (!string.IsNullOrWhiteSpace(token)) tokenSource = "environment";
-            var tokenFile = Environment.GetEnvironmentVariable("BACKDESK_DUO_TOKEN_FILE");
+            var tokenFile = selection.DuoTokenFile;
             if (string.IsNullOrWhiteSpace(token) && !string.IsNullOrWhiteSpace(tokenFile))
             {
                 token = File.ReadAllText(tokenFile).Trim();
@@ -51,6 +52,6 @@ internal sealed record DuoControlOptions
 
     internal static bool ValidToken(string token) => token.Length == 64 && token.All(Uri.IsHexDigit);
 
-    private static bool IsLoopback(string host) => string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
+    internal static bool IsLoopback(string host) => string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
         || IPAddress.TryParse(host, out var address) && IPAddress.IsLoopback(address);
 }

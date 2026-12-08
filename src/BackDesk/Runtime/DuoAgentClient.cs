@@ -11,7 +11,7 @@ namespace BackDesk.Runtime;
 /// only when BACKDESK_DUO_ENDPOINT points at a loopback DuoCore control API;
 /// otherwise the existing Child Session backend remains unchanged.
 /// </summary>
-internal sealed class DuoAgentClient : IAsyncDisposable
+internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
 {
     private sealed record Snapshot(string AgentId, string InstanceName, Guid Attempt,
         string TransportGeneration, uint? SessionId, int Phase);
@@ -36,14 +36,17 @@ internal sealed class DuoAgentClient : IAsyncDisposable
 
     internal static DuoAgentClient? TryCreate()
     {
+        var selection = BackendSelection.Load();
+        if (selection.ConfigurationError is not null)
+            throw new DesktopException("backend_configuration_invalid", selection.ConfigurationError);
+        if (!selection.DuoSelected) return null;
         var options = DuoControlOptions.Load();
         if (options.Endpoint is null)
         {
-            if (options.EndpointError is null) return null;
-            return new DuoAgentClient(new Uri("http://127.0.0.1/"), Environment.GetEnvironmentVariable("BACKDESK_DUO_TEMPLATE"),
-                null, options.EndpointError, null);
+            var endpointError = options.EndpointError ?? "Duo 后端需要 loopback BACKDESK_DUO_ENDPOINT。";
+            return new DuoAgentClient(new Uri("http://127.0.0.1/"), selection.DuoTemplate, null, endpointError, null);
         }
-        return new DuoAgentClient(options.Endpoint, Environment.GetEnvironmentVariable("BACKDESK_DUO_TEMPLATE"),
+        return new DuoAgentClient(options.Endpoint, selection.DuoTemplate,
             options.HasValidToken ? options.Token : null, null, options.TokenError);
     }
 
@@ -53,7 +56,7 @@ internal sealed class DuoAgentClient : IAsyncDisposable
         if (controlTokenError is not null) throw new DesktopException("duo_control_token_missing", controlTokenError);
     }
 
-    internal async Task<DesktopState> StatusAsync(CancellationToken cancel)
+    public async Task<DesktopState> StatusAsync(CancellationToken cancel)
     {
         RequireValidConfiguration();
         var response = await http.GetAsync("api/agents", cancel).ConfigureAwait(false);
@@ -63,7 +66,9 @@ internal sealed class DuoAgentClient : IAsyncDisposable
         return ToState(snapshot);
     }
 
-    internal async Task<DesktopState> StartAsync(CancellationToken cancel)
+    public Task<DesktopState> ShowAsync(CancellationToken cancel) => StatusAsync(cancel);
+
+    public async Task<DesktopState> StartAsync(CancellationToken cancel)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
         RequireValidConfiguration();
@@ -82,7 +87,7 @@ internal sealed class DuoAgentClient : IAsyncDisposable
         return ToState(snapshot);
     }
 
-    internal async Task<DesktopState> StopAsync(CancellationToken cancel)
+    public async Task<DesktopState> StopAsync(CancellationToken cancel)
     {
         if (snapshot is null) return new DesktopState { Backend = "duo", AgentId = agentId, Message = "桌面已结束", RequiresExplicitStart = true };
         RequireValidConfiguration();
@@ -103,7 +108,7 @@ internal sealed class DuoAgentClient : IAsyncDisposable
         return BackDesk.Mcp.McpServer.Text(result["error"]?["message"]?.GetValue<string>() ?? "Cua returned an invalid response.", true, "cua_error");
     }
 
-    internal Task<IAsyncDisposable> HoldOperationAsync(CancellationToken cancel)
+    public Task<IAsyncDisposable> HoldOperationAsync(CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
         return Task.FromResult<IAsyncDisposable>(NoopLease.Instance);
