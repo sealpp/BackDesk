@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -15,7 +16,7 @@ namespace BackDesk.Runtime;
 internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
 {
     private sealed record Snapshot(string AgentId, string InstanceName, Guid Attempt,
-        string TransportGeneration, uint? SessionId, int Phase);
+        string TransportGeneration, uint? SessionId, int Phase, int ViewerPort, string? ViewerKey);
 
     private readonly HttpClient http;
     private readonly string agentId;
@@ -71,7 +72,7 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
         await EnsureSuccessAsync(response, cancel).ConfigureAwait(false);
         var values = await response.Content.ReadFromJsonAsync<Snapshot[]>(Paths.Json, cancel).ConfigureAwait(false) ?? [];
         snapshot = values.SingleOrDefault(value => string.Equals(value.AgentId, agentId, StringComparison.Ordinal));
-        var state = ToState(snapshot);
+        var state = WithLocalUserControl(ToState(snapshot));
         if (snapshot is null && File.Exists(StopMarkerFile))
             state = state with { AgentId = agentId, RequiresExplicitStart = true, Message = "Core 桌面已停止。请显式启动后再继续。" };
         if (snapshot is not null) ClearStopMarker();
@@ -141,7 +142,36 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
     public Task<IAsyncDisposable> HoldOperationAsync(CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
-        return Task.FromResult<IAsyncDisposable>(NoopLease.Instance);
+        if (LocalUserControlActive())
+            throw new DesktopException("user_control", "The user is controlling the desktop. Hand it back before continuing.");
+        var lease = CoreInputLease.TryAcquire(agentId)
+            ?? throw new DesktopException("desktop_busy", "Another operator or AI operation is using the Core desktop.");
+        return Task.FromResult<IAsyncDisposable>(lease);
+    }
+
+    private DesktopState WithLocalUserControl(DesktopState state)
+    {
+        if (!LocalUserControlActive()) return state;
+        return state with { ViewOnly = false, Message = "用户正在接管 Core 桌面。请先交还。" };
+    }
+
+    private bool LocalUserControlActive()
+    {
+        if (snapshot is null) return false;
+        DesktopState? host;
+        try { host = Paths.Read<DesktopState>(Paths.MainStateFile); }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        if (host is null || host.Backend != "core" || host.AgentId != agentId || host.ViewOnly || !host.Ready || host.HostPid <= 0) return false;
+        if (!string.IsNullOrEmpty(host.Generation) && host.Generation != snapshot.TransportGeneration) return false;
+        if (host.RemoteSessionId is int hostSession && snapshot.SessionId is uint serviceSession && hostSession != checked((int)serviceSession)) return false;
+        try
+        {
+            using var process = Process.GetProcessById(host.HostPid);
+            return !process.HasExited;
+        }
+        catch (ArgumentException) { return false; }
+        catch (InvalidOperationException) { return false; }
     }
 
     private string StopMarkerFile => Path.Combine(Paths.StateDirectory,
@@ -203,7 +233,8 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
         : new DesktopState
         {
             Backend = "core", AgentId = value.AgentId, RemoteSessionId = value.SessionId is uint id ? checked((int)id) : null,
-            Generation = value.TransportGeneration, Phase = value.Phase == 6 ? "ready" : "starting",
+            Generation = value.TransportGeneration, CoreViewerPort = value.ViewerPort, CoreViewerKey = value.ViewerKey,
+            Phase = value.Phase == 6 ? "ready" : "starting",
             Message = value.Phase == 6 ? "运行中" : "正在准备桌面…", ViewOnly = true
         };
 
@@ -229,9 +260,4 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
         return ValueTask.CompletedTask;
     }
 
-    private sealed class NoopLease : IAsyncDisposable
-    {
-        internal static readonly NoopLease Instance = new();
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-    }
 }

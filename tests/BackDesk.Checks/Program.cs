@@ -67,12 +67,38 @@ var checks = new (string Name, Func<Task> Run)[]
     ("core rotate-token uses the control plane without token output", CoreCommandChecks.RotateTokenUsesControlPlaneWithoutTokenOutput),
     ("Duo diagnostics distinguish disabled, invalid, missing and unreachable configuration", DuoClientChecks.DiagnosticsConfiguration),
     ("Duo diagnostics probe reports an authenticated control plane", DuoClientChecks.DiagnosticsProbe),
-    ("shared main core agent reattaches without implicit stop", DuoClientChecks.SharedMainAgentReattachesWithoutImplicitStop)
+    ("shared main core agent reattaches without implicit stop", DuoClientChecks.SharedMainAgentReattachesWithoutImplicitStop),
+    ("core input lease is exclusive and reusable after release", CoreInputLeaseExclusive),
+    ("core viewer key is not serialized into desktop state", CoreViewerKeyIsNotSerialized)
 };
 foreach (var (name, run) in checks) { await run(); Console.WriteLine("PASS " + name); }
 Console.WriteLine($"{checks.Length} checks passed. No desktop was created and no input was injected. Credential tests use an isolated synthetic entry.");
 
 static void Require(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
+
+
+static Task CoreInputLeaseExclusive()
+{
+    string agent = "lease-check-" + Guid.NewGuid().ToString("N");
+    using var first = CoreInputLease.TryAcquire(agent);
+    Require(first is not null, "first Core input lease was not acquired");
+    Require(CoreInputLease.TryAcquire(agent) is null, "second Core input lease was acquired while held");
+    first!.Dispose();
+    using var second = CoreInputLease.TryAcquire(agent);
+    Require(second is not null, "Core input lease was not reusable after release");
+    return Task.CompletedTask;
+}
+
+
+static Task CoreViewerKeyIsNotSerialized()
+{
+    var state = new DesktopState { Backend = "core", CoreViewerPort = 12345, CoreViewerKey = "sensitive-viewer-key" };
+    var json = System.Text.Json.JsonSerializer.Serialize(state, Paths.Json);
+    Require(json.Contains("coreViewerPort", StringComparison.Ordinal), "The non-secret Core viewer port was not serialized.");
+    Require(!json.Contains("sensitive-viewer-key", StringComparison.Ordinal) && !json.Contains("coreViewerKey", StringComparison.Ordinal),
+        "The Core viewer key leaked into serialized desktop state.");
+    return Task.CompletedTask;
+}
 
 static Task ObserverResize() => OnSta(CheckObserverResize);
 
@@ -593,14 +619,13 @@ static void CheckCoreBackendHostUi()
             "Stopping before any Core desktop existed unexpectedly contacted the control plane or failed.");
         typeof(DesktopHost).GetMethod("SetState", hidden, null, [typeof(DesktopState)], null)!.Invoke(host,
             [new DesktopState { Backend = "core", AgentId = "backdesk-main", Phase = "ready", RemoteSessionId = 3, Message = "Core 桌面运行中", ViewOnly = true }]);
-        Require(!Field<ActionButton>("_take").Visible, "Core mode exposed child input takeover.");
+        Require(Field<ActionButton>("_take").Visible, "Core mode did not expose input takeover.");
         Require(!Field<ActionButton>("_signin").Visible, "Core mode exposed the child password sign-in button.");
         var stopButton = Field<ActionButton>("_stop");
         var reflectedState = Field<DesktopState>("_state");
         Require(stopButton.Visible, $"Core mode did not expose the lifecycle stop action. state={reflectedState.Backend}/{reflectedState.Phase}/{reflectedState.AgentId} stopParent={stopButton.Parent?.Visible} stopVisible={stopButton.Visible}");
         Require(!Field<ActionButton>("_emptyAction").Visible, "Core mode offered a duplicate start action while already ready.");
-        Require(Field<TableLayoutPanel>("_empty").Visible, "Core mode hid the explanatory service-session placeholder.");
-        Require(Field<Label>("_emptyTitle").Text.Contains("无画面预览"), "Core mode did not explain that local preview is unavailable.");
+        Require(!Field<TableLayoutPanel>("_empty").Visible, "Core mode kept the startup placeholder over the embedded viewer.");
         typeof(DesktopHost).GetMethod("SetState", hidden, null, [typeof(DesktopState)], null)!.Invoke(host,
             [new DesktopState { Backend = "core", AgentId = "backdesk-main", Phase = "stopped", Message = "Core 桌面已结束", RequiresExplicitStart = true }]);
         Require(!stopButton.Visible, "A stopped Core desktop kept the lifecycle stop action visible.");

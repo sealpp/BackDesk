@@ -163,8 +163,16 @@ internal sealed class McpServer(IDesktopClient desktop, DuoAgentClient? duo = nu
             if (state.AgentId is null) state = await _duo.StartAsync(cancel).ConfigureAwait(false);
         }
         if (!state.Ready) return State(state, requireReady: true);
-        await using var held = await _duo.HoldOperationAsync(cancel).ConfigureAwait(false);
-        return await _duo.CallAsync(name, args, cancel).ConfigureAwait(false);
+        if (!state.ViewOnly) return Text("The user is controlling the desktop. Hand it back before continuing.", true, "user_control");
+        try
+        {
+            await using var held = await _duo.HoldOperationAsync(cancel).ConfigureAwait(false);
+            return await _duo.CallAsync(name, args, cancel).ConfigureAwait(false);
+        }
+        catch (DesktopException error) when (error.Code is "user_control" or "desktop_busy")
+        {
+            return Text(error.Message, true, error.Code);
+        }
     }
 
     private static JsonObject State(DesktopState state, bool requireReady = false)

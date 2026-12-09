@@ -201,7 +201,7 @@ TermService mediation 是独立、显式的侵入式系统配置步骤，不会�
 .\BackDesk.exe core mediation restore | Out-Host
 ```
 
-Core 模式下，主界面与 MCP 默认共享 `backdesk-main` 主桌面：GUI 可以启动、重连和停止同一个桌面，AI 客户端随后会附着到它；MCP 客户端退出不会自动停止桌面，结束桌面必须显式点击“结束”或调用停止工具。需要隔离的高级场景可设置 `BACKDESK_CORE_AGENT_ID`。ordinary-RDP 会话由服务在后台维护，当前版本暂不提供本地画面预览或人工接管。
+Core 模式下，图形界面和 MCP 默认共享 `backdesk-main` 受管桌面：GUI 可以启动、查看、接管/交还和停止同一个桌面，AI 客户端也会附着到它。MCP 客户端退出不会自动停止桌面；显式停止后需要显式启动。人工接管期间会拒绝 AI 输入类工具调用；AI 操作进行中，用户需要等待当前操作完成后才能接管。需要隔离的高级场景可设置 `BACKDESK_CORE_AGENT_ID`。ordinary-RDP 会话由服务在后台维持，画面通过随会话随机生成密钥保护的 loopback viewer 通道嵌入 GUI；当前版本先采用全帧传输，后续可继续优化增量和压缩。
 
 mediation 只在完成行为验证的精确 `termsrv.dll` 版本/hash 上启用；如果 `ServiceDll` 已经是未知第三方值，BackDesk 会拒绝覆盖。安装前会记录原始注册表值，失败时按事务回滚；`core uninstall` 在删除 payload 前也会先恢复原始 `termsrv.dll` 入口，避免留下悬空路径。受控实机验证已经覆盖 Windows 11 `termsrv.dll` `10.0.26100.9949`：install/restore 事务可以正确停止依赖服务、替换并恢复 `ServiceDll`；live-service patch 生效后，SessionCore `/start` 成功创建 `BdCoreA` 的 independent ordinary-RDP Active desktop，目标会话 proxy 与 CUA MCP `initialize` 成功，`/stop` 成功结束并清理会话，最后自动恢复 stock `termsrv.dll`。这仍是精确 hash 上的实验性后端；不同 Windows 更新、第三方安全软件和会话策略仍可能影响可用性，不要把单次受控验证当作全面兼容性保证。便携包包含完整 FreeRDP runtime 闭包。
 

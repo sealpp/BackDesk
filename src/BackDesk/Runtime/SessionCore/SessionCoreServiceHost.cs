@@ -174,8 +174,8 @@ internal sealed class SessionCoreControlServer : IDisposable
         service = SessionCoreLayout.ServiceName,
         stateDirectory = settings.StateDirectory,
         installDirectory = settings.InstallDirectory,
-        capabilities = new[] { "service-control-plane", "token-authentication", "token-rotation", "managed-lifecycle" },
-        pendingCapabilities = new[] { "ordinary-rdp-session-plugin", "termservice-shim-plugin" },
+        capabilities = new[] { "service-control-plane", "token-authentication", "token-rotation", "managed-lifecycle", "ordinary-rdp-session", "embedded-viewer-input" },
+        pendingCapabilities = Array.Empty<string>(),
         agents = agents.Read()
     };
 

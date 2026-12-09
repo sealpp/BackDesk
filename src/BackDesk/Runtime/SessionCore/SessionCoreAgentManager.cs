@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Win32;
 
@@ -10,6 +13,8 @@ internal sealed record SessionCoreAgentSnapshot
     public required Guid Attempt { get; init; }
     public string TransportGeneration { get; init; } = "";
     public uint? SessionId { get; init; }
+    public int ViewerPort { get; init; }
+    public string ViewerKey { get; init; } = "";
     public required int Phase { get; init; }
     public string? Failure { get; init; }
 }
@@ -159,13 +164,17 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
         private readonly SessionCoreOwnedProcess proxy;
         private readonly SessionCorePipeTransport transport;
         private readonly long logonFileTime;
+        private readonly int viewerPort;
+        private readonly string viewerKey;
         private volatile int phase = SessionCoreAgentPhases.Running;
         private volatile string? failure;
         private int disposed;
 
         private ManagedAgent(string agentId, SessionCoreInstanceConfiguration instance, uint sessionId, long logonFileTime,
-            SessionCoreOwnedProcess rdp, SessionCoreOwnedProcess proxy, SessionCorePipeTransport transport)
+            int viewerPort, string viewerKey, SessionCoreOwnedProcess rdp, SessionCoreOwnedProcess proxy, SessionCorePipeTransport transport)
         {
+            this.viewerPort = viewerPort;
+            this.viewerKey = viewerKey;
             AgentId = agentId;
             Instance = instance;
             SessionId = sessionId;
@@ -186,7 +195,9 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
         {
             var baseline = SessionCoreWindowsSessions.Read();
             var startedFileTime = DateTimeOffset.UtcNow.ToFileTime();
-            var rdp = LaunchRdp(instance, stateDirectory, installDirectory);
+            var viewerPort = ReserveLoopbackPort();
+            var viewerKey = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+            var rdp = LaunchRdp(instance, stateDirectory, installDirectory, viewerPort, viewerKey);
             SessionCoreWtsSession? lease = null;
             SessionCoreOwnedProcess? proxy = null;
             SessionCorePipeTransport? transport = null;
@@ -202,7 +213,7 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
                     installDirectory, lease.Id);
                 transport = await SessionCorePipeTransport.ConnectAsync(pipeName, generation, lease.Id,
                     TimeSpan.FromSeconds(15), cancel).ConfigureAwait(false);
-                return new ManagedAgent(agentId, instance, lease.Id, lease.LogonFileTime, rdp, proxy, transport);
+                return new ManagedAgent(agentId, instance, lease.Id, lease.LogonFileTime, viewerPort, viewerKey, rdp, proxy, transport);
             }
             catch
             {
@@ -218,7 +229,7 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
             }
         }
 
-        private static SessionCoreOwnedProcess LaunchRdp(SessionCoreInstanceConfiguration instance, string stateDirectory, string installDirectory)
+        private static SessionCoreOwnedProcess LaunchRdp(SessionCoreInstanceConfiguration instance, string stateDirectory, string installDirectory, int viewerPort, string viewerKey)
         {
             var rdpExecutable = Path.Combine(installDirectory, "backdesk-rdp-session.exe");
             var arguments = new List<string>
@@ -227,11 +238,12 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
                 "--client-name", instance.Name,
                 "--keyboard-layout", instance.KeyboardLayout.ToString(),
                 "--width", instance.Width.ToString(), "--height", instance.Height.ToString(),
+                "--viewer-port", viewerPort.ToString(),
                 "--require-independent-account"
             };
             var process = SessionCoreProcessLauncher.StartRdpClient(rdpExecutable, arguments, installDirectory);
             var password = SessionCoreCredentialStore.Read(stateDirectory, instance.Name);
-            var payload = JsonSerializer.Serialize(new { username = instance.CredentialUserName(), password });
+            var payload = JsonSerializer.Serialize(new { username = instance.CredentialUserName(), password, viewerKey });
             try
             {
                 process.Input!.Write(payload);
@@ -245,6 +257,13 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
                 throw;
             }
             return process;
+        }
+
+        private static int ReserveLoopbackPort()
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            return ((IPEndPoint)listener.LocalEndpoint).Port;
         }
 
         private static int ReadRdpPort()
@@ -302,6 +321,8 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
             Attempt = Attempt,
             TransportGeneration = transport.Generation,
             SessionId = SessionId,
+            ViewerPort = viewerPort,
+            ViewerKey = viewerKey,
             Phase = phase,
             Failure = failure
         };
@@ -319,7 +340,7 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
                 try
                 {
                     await Task.Delay(500, monitorStop.Token).ConfigureAwait(false);
-                    if (rdp.HasExited) throw new IOException("The RDP client exited.");
+                    if (rdp.HasExited) throw new IOException("The RDP client exited." + RdpDiagnostics(rdp));
                     if (proxy.HasExited) throw new IOException("The target-session proxy exited.");
                     var current = SessionCoreWindowsSessions.Read().SingleOrDefault(value => value.Id == SessionId);
                     if (current is null || current.LogonFileTime != logonFileTime ||
@@ -330,7 +351,7 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
                 catch (Exception error)
                 {
                     phase = SessionCoreAgentPhases.Faulted;
-                    failure = error.GetType().Name;
+                    failure = error.Message;
                     return;
                 }
             }

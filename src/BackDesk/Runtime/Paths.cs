@@ -19,13 +19,26 @@ internal static class Paths
     internal static string BootstrapMutex => @"Local\BackDesk-bootstrap-" + Identity;
     internal static string Executable => Path.Combine(AppContext.BaseDirectory, "BackDesk.exe");
     internal static string StateFile => Path.Combine(StateDirectory, "state.json");
+    internal static string MainStateFile => Path.Combine(StateDirectoryForChannel("main"), "state.json");
     internal static string EnvironmentFile => Path.Combine(StateDirectory, "environment.json");
     internal static string FailureFile => Path.Combine(StateDirectory, "last-startup-failure.json");
 
     internal static void SetChannel(string channel)
     {
-        if (!Regex.IsMatch(channel, "^[a-z0-9][a-z0-9-]{0,40}$")) throw new ArgumentException("Invalid channel name.");
+        ValidateChannel(channel);
         Channel = channel;
+    }
+
+    internal static string StateDirectoryForChannel(string channel)
+    {
+        ValidateChannel(channel);
+        var identity = $"{WindowsIdentity.GetCurrent().User!.Value}-{ParentSessionId}-{Native.LogonId()}-{channel}";
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BackDesk", identity);
+    }
+
+    private static void ValidateChannel(string channel)
+    {
+        if (!Regex.IsMatch(channel, "^[a-z0-9][a-z0-9-]{0,40}$")) throw new ArgumentException("Invalid channel name.");
     }
 
     internal static T? Read<T>(string path)

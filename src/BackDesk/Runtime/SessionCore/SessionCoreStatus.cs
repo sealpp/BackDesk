@@ -61,8 +61,8 @@ internal static class SessionCoreStatusInspector
         }
 
         var mediation = TermServiceMediationManager.Inspect();
-        var capabilities = new List<string> { "service-control-plane", "token-authentication", "managed-lifecycle" };
-        var pendingCapabilities = new List<string> { "ordinary-rdp-session-plugin" };
+        var capabilities = new List<string> { "service-control-plane", "token-authentication", "managed-lifecycle", "ordinary-rdp-session", "embedded-viewer-input" };
+        var pendingCapabilities = new List<string>();
         if (mediation.Installed) capabilities.Add("termservice-mediation");
         else pendingCapabilities.Add("termservice-mediation");
 

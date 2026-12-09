@@ -1,6 +1,6 @@
 // BackDesk SessionCore ordinary-RDP session holder.
 // This is an independent minimal FreeRDP client used by the SessionCore service.
-// It intentionally performs no input synthesis and no desktop UI rendering.
+// It keeps the service-owned session lease and brokers desktop frames plus user input to the local BackDesk viewer.
 
 #include <freerdp/client.h>
 #include <freerdp/constants.h>
@@ -8,6 +8,8 @@
 #include <freerdp/freerdp.h>
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/settings.h>
+#include <freerdp/input.h>
+#include <freerdp/update.h>
 
 #include <winpr/crt.h>
 #include <winpr/synch.h>
@@ -15,6 +17,8 @@
 #include <winsock2.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
@@ -23,12 +27,257 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <vector>
 
 namespace
 {
+void append_le16(std::vector<uint8_t>& output, uint16_t value)
+{
+    output.push_back(static_cast<uint8_t>(value & 0xff));
+    output.push_back(static_cast<uint8_t>((value >> 8) & 0xff));
+}
+
+void append_le32(std::vector<uint8_t>& output, uint32_t value)
+{
+    output.push_back(static_cast<uint8_t>(value & 0xff));
+    output.push_back(static_cast<uint8_t>((value >> 8) & 0xff));
+    output.push_back(static_cast<uint8_t>((value >> 16) & 0xff));
+    output.push_back(static_cast<uint8_t>((value >> 24) & 0xff));
+}
+
+void append_le64(std::vector<uint8_t>& output, uint64_t value)
+{
+    append_le32(output, static_cast<uint32_t>(value & 0xffffffffu));
+    append_le32(output, static_cast<uint32_t>(value >> 32));
+}
+
+uint32_t read_le32(const uint8_t* value)
+{
+    return static_cast<uint32_t>(value[0]) |
+        (static_cast<uint32_t>(value[1]) << 8) |
+        (static_cast<uint32_t>(value[2]) << 16) |
+        (static_cast<uint32_t>(value[3]) << 24);
+}
+
+bool send_all(SOCKET socket, const uint8_t* data, size_t length)
+{
+    while (length != 0)
+    {
+        const int sent = send(socket, reinterpret_cast<const char*>(data), static_cast<int>(std::min<size_t>(length, 65536)), 0);
+        if (sent <= 0) return false;
+        data += sent;
+        length -= static_cast<size_t>(sent);
+    }
+    return true;
+}
+
+class ViewerBroker
+{
+  public:
+    ViewerBroker() = default;
+    ViewerBroker(const ViewerBroker&) = delete;
+    ViewerBroker& operator=(const ViewerBroker&) = delete;
+    ~ViewerBroker() { Stop(); }
+
+    bool Start(uint32_t port, std::string key, rdpContext* context)
+    {
+        if (port == 0 || port > 65535 || key.size() < 16 || context == nullptr) return false;
+        Stop();
+        stopping = false;
+        this->key = std::move(key);
+        this->context = context;
+        listenPort = static_cast<uint16_t>(port);
+        worker = std::thread([this] { Run(); });
+        return true;
+    }
+
+    void Stop()
+    {
+        stopping = true;
+        const SOCKET listener = listenSocket.exchange(INVALID_SOCKET);
+        if (listener != INVALID_SOCKET) closesocket(listener);
+        const SOCKET client = clientSocket.load();
+        if (client != INVALID_SOCKET) shutdown(client, SD_BOTH);
+        if (worker.joinable()) worker.join();
+    }
+
+  private:
+    std::atomic<bool> stopping{false};
+    std::atomic<SOCKET> listenSocket{INVALID_SOCKET};
+    std::atomic<SOCKET> clientSocket{INVALID_SOCKET};
+    std::thread worker;
+    std::string key;
+    rdpContext* context = nullptr;
+    uint16_t listenPort = 0;
+
+    void Run()
+    {
+        SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (listener == INVALID_SOCKET) return;
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = htons(listenPort);
+        if (bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 || listen(listener, 1) != 0)
+        {
+            closesocket(listener);
+            return;
+        }
+        listenSocket.store(listener);
+        while (!stopping)
+        {
+            fd_set readable;
+            FD_ZERO(&readable);
+            FD_SET(listener, &readable);
+            timeval delay{};
+            delay.tv_usec = 200000;
+            const int ready = select(0, &readable, nullptr, nullptr, &delay);
+            if (stopping) break;
+            if (ready <= 0 || !FD_ISSET(listener, &readable)) continue;
+            SOCKET client = accept(listener, nullptr, nullptr);
+            if (client == INVALID_SOCKET) continue;
+            HandleClient(client);
+        }
+    }
+
+    bool WaitReadable(SOCKET socket, uint32_t milliseconds)
+    {
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(socket, &readable);
+        timeval delay{};
+        delay.tv_sec = static_cast<long>(milliseconds / 1000);
+        delay.tv_usec = static_cast<long>((milliseconds % 1000) * 1000);
+        return select(0, &readable, nullptr, nullptr, &delay) > 0 && FD_ISSET(socket, &readable);
+    }
+
+    bool Handshake(SOCKET socket)
+    {
+        std::string line;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!stopping && std::chrono::steady_clock::now() < deadline && line.size() < 256)
+        {
+            if (!WaitReadable(socket, 250)) continue;
+            char buffer[128];
+            const int received = recv(socket, buffer, sizeof(buffer), 0);
+            if (received <= 0) return false;
+            line.append(buffer, buffer + received);
+            if (line.find('\n') != std::string::npos) break;
+        }
+        const auto newline = line.find('\n');
+        if (newline == std::string::npos) return false;
+        std::string offered = line.substr(0, newline);
+        while (!offered.empty() && (offered.back() == '\r' || offered.back() == ' ')) offered.pop_back();
+        if (offered != "BDVIEW1 " + key) return false;
+        static constexpr char ok[] = "BDOK1\n";
+        return send_all(socket, reinterpret_cast<const uint8_t*>(ok), sizeof(ok) - 1);
+    }
+
+    void HandleClient(SOCKET client)
+    {
+        int noDelay = 1;
+        setsockopt(client, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
+        clientSocket.store(client);
+        std::vector<uint8_t> pendingInput;
+        std::vector<uint8_t> previousFrame;
+        uint64_t frameId = 0;
+        bool authenticated = Handshake(client);
+        auto nextFrame = std::chrono::steady_clock::now();
+        while (authenticated && !stopping)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= nextFrame)
+            {
+                if (!SendFrame(client, previousFrame, frameId)) break;
+                nextFrame = now + std::chrono::milliseconds(100);
+            }
+            if (!WaitReadable(client, 10)) continue;
+            uint8_t input[4096];
+            const int received = recv(client, reinterpret_cast<char*>(input), sizeof(input), 0);
+            if (received <= 0) break;
+            pendingInput.insert(pendingInput.end(), input, input + received);
+            while (pendingInput.size() >= 24)
+            {
+                if (!ProcessInput(pendingInput.data()))
+                {
+                    authenticated = false;
+                    break;
+                }
+                pendingInput.erase(pendingInput.begin(), pendingInput.begin() + 24);
+            }
+        }
+        if (clientSocket.exchange(INVALID_SOCKET) == client)
+        {
+            shutdown(client, SD_BOTH);
+            closesocket(client);
+        }
+    }
+
+    bool ProcessInput(const uint8_t* message)
+    {
+        if (message[0] != 'B' || message[1] != 'D' || message[2] != 'I' || message[3] != 'N') return false;
+        const uint32_t type = read_le32(message + 4);
+        const uint32_t p1 = read_le32(message + 8);
+        const uint32_t p2 = read_le32(message + 12);
+        const uint32_t p3 = read_le32(message + 16);
+        if (context == nullptr || context->input == nullptr) return true;
+        switch (type)
+        {
+            case 1:
+                return freerdp_input_send_mouse_event(context->input, static_cast<uint16_t>(p1), static_cast<uint16_t>(p2), static_cast<uint16_t>(p3)) != FALSE;
+            case 2:
+                return freerdp_input_send_keyboard_event(context->input, static_cast<uint16_t>(p1), static_cast<uint8_t>(p2)) != FALSE;
+            case 3:
+                return freerdp_input_send_unicode_keyboard_event(context->input, static_cast<uint16_t>(p1), static_cast<uint16_t>(p2)) != FALSE;
+            case 4:
+                return freerdp_input_send_focus_in_event(context->input, static_cast<uint16_t>(p1)) != FALSE;
+            default:
+                return true;
+        }
+    }
+
+    bool SendFrame(SOCKET client, std::vector<uint8_t>& previousFrame, uint64_t& frameId)
+    {
+        if (context == nullptr || context->update == nullptr || context->gdi == nullptr) return true;
+        std::vector<uint8_t> frame;
+        uint32_t width = 0, height = 0, stride = 0;
+        rdp_update_lock(context->update);
+        rdpGdi* gdi = context->gdi;
+        if (gdi->primary_buffer != nullptr && gdi->width > 0 && gdi->height > 0 && gdi->stride != 0)
+        {
+            width = static_cast<uint32_t>(gdi->width);
+            height = static_cast<uint32_t>(gdi->height);
+            stride = gdi->stride;
+            const uint64_t size64 = static_cast<uint64_t>(stride) * height;
+            if (stride >= width * 4 && size64 <= 128ull * 1024ull * 1024ull)
+            {
+                frame.resize(static_cast<size_t>(size64));
+                memcpy(frame.data(), gdi->primary_buffer, frame.size());
+            }
+        }
+        rdp_update_unlock(context->update);
+        if (frame.empty() || frame == previousFrame) return true;
+        std::vector<uint8_t> header;
+        header.reserve(32);
+        header.push_back('B'); header.push_back('D'); header.push_back('F'); header.push_back('R');
+        append_le32(header, 1);
+        append_le32(header, width);
+        append_le32(header, height);
+        append_le32(header, stride);
+        append_le32(header, static_cast<uint32_t>(frame.size()));
+        append_le64(header, ++frameId);
+        if (!send_all(client, header.data(), header.size())) return false;
+        if (!send_all(client, frame.data(), frame.size())) return false;
+        previousFrame = std::move(frame);
+        return true;
+    }
+};
+
 struct SessionClientContext
 {
     rdpClientContext client;
+    ViewerBroker* viewer = nullptr;
 };
 
 bool argument(int argc, char** argv, std::string_view name, std::string& output)
@@ -172,7 +421,6 @@ BOOL post_connect(freerdp* instance)
 {
     if (!instance || !instance->context || !instance->context->settings) return FALSE;
     if (!gdi_init(instance, PIXEL_FORMAT_XRGB32)) return FALSE;
-    if (!freerdp_settings_set_bool(instance->context->settings, FreeRDP_DeactivateClientDecoding, TRUE)) return FALSE;
     instance->context->update->BeginPaint = begin_paint;
     instance->context->update->EndPaint = end_paint;
     return TRUE;
@@ -204,7 +452,7 @@ BOOL authenticate_ex(freerdp*, char**, char**, char**, rdp_auth_reason reason)
     return FALSE;
 }
 
-BOOL client_new(freerdp* instance, rdpContext*)
+BOOL client_new(freerdp* instance, rdpContext* context)
 {
     if (!instance) return FALSE;
     instance->PreConnect = pre_connect;
@@ -215,11 +463,20 @@ BOOL client_new(freerdp* instance, rdpContext*)
     instance->AuthenticateEx = authenticate_ex;
     instance->VerifyCertificateEx = verify_certificate;
     instance->VerifyChangedCertificateEx = verify_changed_certificate;
+    if (context != nullptr && reinterpret_cast<SessionClientContext*>(context)->viewer == nullptr)
+        reinterpret_cast<SessionClientContext*>(context)->viewer = new ViewerBroker();
     return TRUE;
 }
 
-void client_free(freerdp*, rdpContext*)
+void client_free(freerdp*, rdpContext* context)
 {
+    auto* session = reinterpret_cast<SessionClientContext*>(context);
+    if (session != nullptr && session->viewer != nullptr)
+    {
+        session->viewer->Stop();
+        delete session->viewer;
+        session->viewer = nullptr;
+    }
 }
 
 int client_start(rdpContext*)
@@ -281,6 +538,9 @@ class WinsockLifetime
     WinsockLifetime& operator=(const WinsockLifetime&) = delete;
 };
 
+uint32_t viewer_port = 0;
+std::string viewer_key;
+
 int run(rdpContext* context)
 {
     auto* instance = context->instance;
@@ -298,6 +558,12 @@ int run(rdpContext* context)
 
     std::cout << "connected\n";
     std::cout.flush();
+    auto* session = reinterpret_cast<SessionClientContext*>(context);
+    if (session != nullptr && session->viewer != nullptr && viewer_port != 0 && !viewer_key.empty())
+    {
+        if (!session->viewer->Start(viewer_port, viewer_key, context)) std::cerr << "sessioncore viewer broker failed to start\n";
+        else std::cerr << "sessioncore viewer broker listening port=" << viewer_port << "\n";
+    }
     HANDLE handles[MAXIMUM_WAIT_OBJECTS]{};
     while (!freerdp_shall_disconnect_context(context))
     {
@@ -321,6 +587,7 @@ int run(rdpContext* context)
         }
     }
 
+    if (session != nullptr && session->viewer != nullptr) session->viewer->Stop();
     freerdp_disconnect(instance);
     return result == FREERDP_ERROR_SUCCESS || result == 0 ? 0 : static_cast<int>(result & 0xff);
 }
@@ -330,7 +597,7 @@ int main(int argc, char** argv)
 {
     if (argc == 2 && std::string_view(argv[1]) == "--describe")
     {
-        std::cout << "backdesk-rdp-session transport=freerdp ordinaryRdp=true headless=true credentials=stdin certificate=loopback-session-only captureInput=external\n";
+        std::cout << "backdesk-rdp-session transport=freerdp ordinaryRdp=true headless=false credentials=stdin certificate=loopback-session-only captureInput=embedded-broker\n";
         return 0;
     }
 
@@ -341,7 +608,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::string server, port_text, client_name, width_text, height_text, keyboard_layout_text;
+    std::string server, port_text, client_name, width_text, height_text, keyboard_layout_text, viewer_port_text;
     if (!argument(argc, argv, "--server", server) || !argument(argc, argv, "--port", port_text) ||
         !argument(argc, argv, "--client-name", client_name) || !argument(argc, argv, "--width", width_text) ||
         !argument(argc, argv, "--height", height_text))
@@ -350,6 +617,8 @@ int main(int argc, char** argv)
         return 2;
     }
     argument(argc, argv, "--keyboard-layout", keyboard_layout_text);
+    argument(argc, argv, "--viewer-port", viewer_port_text);
+    argument(argc, argv, "--viewer-key", viewer_key);
     // The managed service performs the strict account/session ownership checks before and
     // after connection. The argument is accepted so callers can make that requirement explicit.
     (void)has_argument(argc, argv, "--require-independent-account");
@@ -358,6 +627,7 @@ int main(int argc, char** argv)
     const auto width = number(width_text, 0);
     const auto height = number(height_text, 0);
     const auto keyboard_layout = keyboard_layout_text.empty() ? 0 : number(keyboard_layout_text, 0);
+    viewer_port = viewer_port_text.empty() ? 0 : number(viewer_port_text, 0);
     if (!loopback_host(server) || port == 0 || port > 65535 || width == 0 || height == 0 || width > UINT16_MAX ||
         height > UINT16_MAX || client_name.empty())
     {
@@ -378,6 +648,9 @@ int main(int argc, char** argv)
         std::cerr << "credential JSON needs username and password strings\n";
         return 2;
     }
+    std::string stdin_viewer_key;
+    if (json_string(input, "viewerKey", stdin_viewer_key) && viewer_key.empty()) viewer_key = stdin_viewer_key;
+    secure_clear(stdin_viewer_key);
     if (const auto slash = username.find('\\'); slash != std::string::npos)
     {
         domain = username.substr(0, slash);

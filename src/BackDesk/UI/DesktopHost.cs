@@ -27,6 +27,10 @@ internal sealed partial class DesktopHost : Form
     private readonly ToolTip _tips = new() { InitialDelay = 350, AutoPopDelay = 5000 };
     private readonly System.Windows.Forms.Timer _watch = new() { Interval = 2000 };
     private RdpControl? _rdp;
+    private CoreViewerControl? _coreViewer;
+    private int _coreViewerPort;
+    private string? _coreViewerKey;
+    private IDisposable? _coreInputLease;
     private bool _allowClose;
     private bool _watching;
     private DesktopSettings _settings = DesktopSettings.Load();
@@ -138,7 +142,10 @@ internal sealed partial class DesktopHost : Form
     {
         bool shown = Visible && WindowState != FormWindowState.Minimized;
         bool viewOnly = !shown || _state.ViewOnly;
+        bool coreReady = _state.Backend == "core" && _state.Ready;
         _rdp?.SetInput(!viewOnly);
+        _coreViewer?.SetInput(!viewOnly && coreReady);
+        if (coreReady && viewOnly) ReleaseCoreInputLease();
         if (_state.Visible != shown || _state.ViewOnly != viewOnly)
             SetState(_state with { Visible = shown, ViewOnly = viewOnly });
     }
@@ -154,7 +161,7 @@ internal sealed partial class DesktopHost : Form
         _statusLabel.Text = _state.Message;
         _tips.SetToolTip(_statusLabel, _state.Message);
         _dot.ForeColor = _state.Ready ? Theme.Green : _state.ErrorCode is not null ? Theme.Red : Theme.Muted;
-        _modeLabel.Text = coreReady ? "Core · 服务会话" : _state.Ready ? (_state.ViewOnly ? "只读" : "接管中") : "";
+        _modeLabel.Text = coreReady ? "Core · " + (_state.ViewOnly ? "只读" : "接管中") : _state.Ready ? (_state.ViewOnly ? "只读" : "接管中") : "";
         _modeLabel.ForeColor = _state.ViewOnly ? Theme.Muted : Theme.Blue;
         UpdateUpscaleButton();
         _start.Enabled = !starting && !stopping && !_state.Ready && _state.Phase != "needs_setup";
@@ -162,8 +169,8 @@ internal sealed partial class DesktopHost : Form
         _start.Text = _state.Phase == "detached" ? "重连" : "启动";
         _stop.Enabled = !stopping && (starting || _state.ChildSessionId is not null || coreActive || _state.Phase != "stopped");
         _stop.Visible = starting || _state.ChildSessionId is not null || coreActive;
-        _take.Enabled = !coreMode && _state.Ready && Volatile.Read(ref _operationHeld) == 0;
-        _take.Visible = !coreMode && _state.Ready;
+        _take.Enabled = _state.Ready && Volatile.Read(ref _operationHeld) == 0;
+        _take.Visible = _state.Ready;
         _take.Primary = _state.Ready && _state.ViewOnly;
         _take.Selected = !_state.ViewOnly;
         _take.Text = _state.ViewOnly ? "接管" : "交还";
@@ -194,8 +201,8 @@ internal sealed partial class DesktopHost : Form
         _loginPanel.Visible = showSignIn;
         _emptyAction.Visible = !showSignIn && !coreReady;
         _loginPanel.UpdateState(starting, _state.ErrorCode is not null ? _state.Message : _credentialNotice);
-        _empty.Visible = !_state.Ready || coreReady;
-        if (_empty.Visible) _empty.BringToFront(); else _rdp?.BringToFront();
+        _empty.Visible = !_state.Ready;
+        if (_empty.Visible) _empty.BringToFront(); else if (coreReady) _coreViewer?.BringToFront(); else _rdp?.BringToFront();
         _tray.Text = "BackDesk · " + (_state.Ready ? (_state.ViewOnly ? "运行中" : "接管中") : starting ? "连接中" : "待命");
     }
 
@@ -218,14 +225,18 @@ internal sealed partial class DesktopHost : Form
 
     private void LayoutRdp()
     {
-        if (_rdp is null) return;
-        var bounds = FitDesktop(_viewport.ClientSize, _rdp.RemoteDesktopSize, _viewerSettings.AllowUpscaling && _rdp.SupportsUpscaling);
-        if (bounds.Width > 0 && bounds.Height > 0 && _rdp.Bounds != bounds) _rdp.Bounds = bounds;
+        Control? viewer = _coreViewer is not null && _state.Backend == "core" ? _coreViewer : _rdp;
+        if (viewer is null) return;
+        var remote = viewer is CoreViewerControl core ? core.RemoteDesktopSize : viewer is RdpControl rdp ? rdp.RemoteDesktopSize : Size.Empty;
+        if (remote.Width <= 0 || remote.Height <= 0) return;
+        var allowUpscale = _viewerSettings.AllowUpscaling && (viewer is CoreViewerControl || viewer is RdpControl { SupportsUpscaling: true });
+        var bounds = FitDesktop(_viewport.ClientSize, remote, allowUpscale);
+        if (bounds.Width > 0 && bounds.Height > 0 && viewer.Bounds != bounds) viewer.Bounds = bounds;
     }
 
     private void UpdateUpscaleButton()
     {
-        bool supported = _rdp?.SupportsUpscaling == true;
+        bool supported = _state.Backend == "core" ? _coreViewer is not null && _state.Ready : _rdp?.SupportsUpscaling == true;
         _upscale.Enabled = _state.Ready && supported;
         _upscale.Selected = supported && _viewerSettings.AllowUpscaling;
         _upscale.AccessibleName = _upscale.Selected ? "放大画面：已开启" : "放大画面：已关闭";
@@ -248,9 +259,32 @@ internal sealed partial class DesktopHost : Form
     {
         if (!_state.Ready || Volatile.Read(ref _operationHeld) != 0) return;
         bool viewOnly = !_state.ViewOnly;
-        _rdp?.SetInput(!viewOnly);
+        if (_state.Backend == "core" && !viewOnly)
+        {
+            var lease = CoreInputLease.TryAcquire(CoreAgentId);
+            if (lease is null)
+            {
+                MessageBox.Show(this, "AI 正在操作 Core 桌面。请等待当前操作完成后再接管。", "BackDesk", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            _coreInputLease = lease;
+        }
+        if (_state.Backend == "core")
+        {
+            if (viewOnly) ReleaseCoreInputLease();
+            _coreViewer?.SetInput(!viewOnly);
+        }
+        else _rdp?.SetInput(!viewOnly);
         SetState(_state with { ViewOnly = viewOnly });
-        if (!viewOnly) _rdp?.Focus();
+        if (!viewOnly) { if (_state.Backend == "core") _coreViewer?.Focus(); else _rdp?.Focus(); }
+    }
+
+    private void ReleaseCoreInputLease()
+    {
+        var lease = _coreInputLease;
+        if (lease is null) return;
+        _coreInputLease = null;
+        lease.Dispose();
     }
 
     private async Task<bool> ConfirmStopAsync()

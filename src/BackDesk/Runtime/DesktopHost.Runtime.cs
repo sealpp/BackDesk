@@ -152,7 +152,7 @@ internal sealed partial class DesktopHost
             {
                 Backend = "core",
                 AgentId = CoreAgentId,
-                Message = "Core 桌面运行中（服务内会话；当前无本地画面预览）",
+                Message = "Core 桌面运行中",
                 ErrorCode = null,
                 RequiresExplicitStart = false,
                 ViewOnly = true,
@@ -160,14 +160,17 @@ internal sealed partial class DesktopHost
                 StartupStage = "ready"
             });
             Log.Info($"core desktop ready session={state.RemoteSessionId} elapsedMs={_startupClock.ElapsedMilliseconds}");
+            TryConnectCoreViewer();
         }
         catch (OperationCanceledException)
         {
+            ResetCoreViewer();
             if (!_stopping)
                 SetState(_state with { Backend = "core", AgentId = CoreAgentId, Phase = "stopped", Message = "Core 桌面启动已取消。", ErrorCode = null, RequiresExplicitStart = true });
         }
         catch (Exception error)
         {
+            ResetCoreViewer();
             Log.Error("core desktop startup", error);
             string code = error is DesktopException known ? known.Code : error is TimeoutException ? "startup_timeout" : "core_startup_failed";
             string message = error is DesktopException display ? display.Message : "Core 桌面启动失败，可查看诊断。";
@@ -507,6 +510,52 @@ internal sealed partial class DesktopHost
         return _state;
     }
 
+
+    private void ResetCoreViewer()
+    {
+        ReleaseCoreInputLease();
+        if (_state.Backend == "core" && !_state.ViewOnly) SetState(_state with { ViewOnly = true });
+        var viewer = _coreViewer;
+        if (viewer is null) return;
+        _coreViewer = null;
+        _coreViewerPort = 0;
+        _coreViewerKey = null;
+        _viewport.Controls.Remove(viewer);
+        viewer.Dispose();
+    }
+
+    private void TryConnectCoreViewer()
+    {
+        if (_state.Backend != "core" || !_state.Ready || _state.CoreViewerPort <= 0 || string.IsNullOrWhiteSpace(_state.CoreViewerKey)) return;
+        if (_coreViewer is not null && _coreViewerPort == _state.CoreViewerPort && _coreViewerKey == _state.CoreViewerKey) return;
+        ResetCoreViewer();
+        var viewer = new CoreViewerControl();
+        viewer.RemoteDesktopSizeChanged += LayoutRdp;
+        viewer.ConnectionLost += () =>
+        {
+            if (!ReferenceEquals(viewer, _coreViewer)) return;
+            ResetCoreViewer();
+            if (_state.Backend == "core" && _state.Ready)
+                SetState(_state with { Message = "Core 画面通道已断开，正在重连…", ViewOnly = true });
+        };
+        try
+        {
+            viewer.Connect(_state.CoreViewerPort, _state.CoreViewerKey);
+            _coreViewer = viewer;
+            _coreViewerPort = _state.CoreViewerPort;
+            _coreViewerKey = _state.CoreViewerKey;
+            _viewport.Controls.Add(viewer);
+            viewer.SendToBack();
+            LayoutRdp();
+            Log.Info("core viewer connected port=" + _state.CoreViewerPort);
+        }
+        catch (Exception error) when (error is IOException or System.Net.Sockets.SocketException or ArgumentException)
+        {
+            viewer.Dispose();
+            Log.Error("core viewer connect", error);
+        }
+    }
+
     private async Task<DesktopState> StopCoreBackendSessionAsync()
     {
         if (_stopping) return _state;
@@ -514,6 +563,7 @@ internal sealed partial class DesktopHost
             return _state;
         _stopping = true;
         _starting?.Cancel();
+        ResetCoreViewer();
         SetState(_state with { Backend = "core", AgentId = CoreAgentId, Phase = "stopping", Message = "正在结束 Core 桌面…", ViewOnly = true, RequiresExplicitStart = true });
         try
         {
@@ -554,6 +604,29 @@ internal sealed partial class DesktopHost
         _watching = true;
         try
         {
+            if ((_state.Backend == "core" || CoreBackendSelected()) && !_state.Ready && !_stopping && _state.Phase != "starting")
+            {
+                try
+                {
+                    var current = await EnsureCoreClient().StatusAsync(_lifetime.Token);
+                    if (current.Ready)
+                    {
+                        SetState(current with
+                        {
+                            Backend = "core",
+                            AgentId = CoreAgentId,
+                            Message = "Core 桌面运行中",
+                            ErrorCode = null,
+                            RequiresExplicitStart = false,
+                            ViewOnly = true,
+                            Visible = Visible,
+                            StartupStage = "ready"
+                        });
+                        TryConnectCoreViewer();
+                    }
+                }
+                catch (Exception error) when (error is DesktopException or HttpRequestException or IOException) { }
+            }
             if (_state.Backend == "core" && _state.Ready)
             {
                 try
@@ -561,15 +634,22 @@ internal sealed partial class DesktopHost
                     var current = await EnsureCoreClient().StatusAsync(_lifetime.Token);
                     if (!current.Ready)
                     {
+                        ResetCoreViewer();
                         SetState(current.AgentId is null
                             ? new DesktopState { Backend = "core", AgentId = CoreAgentId, Message = "Core 桌面已结束", RequiresExplicitStart = true, Visible = Visible }
                             : current with { Message = "Core 桌面尚未就绪", Visible = Visible, ViewOnly = true });
                     }
                     else if (current.RemoteSessionId != _state.RemoteSessionId || current.Generation != _state.Generation)
+                    {
+                        ResetCoreViewer();
                         SetState(current with { Message = _state.Message, Visible = Visible, ViewOnly = true });
+                        TryConnectCoreViewer();
+                    }
+                    else TryConnectCoreViewer();
                 }
                 catch (Exception error) when (error is DesktopException or HttpRequestException or IOException)
                 {
+                    ResetCoreViewer();
                     SetState(_state with { Phase = "error", Message = "SessionCore 控制面不可用，可查看诊断。", ErrorCode = "core_control_unavailable", ViewOnly = true });
                     Log.Error("core desktop health check", error);
                 }
@@ -674,6 +754,7 @@ internal sealed partial class DesktopHost
         _starting?.Cancel();
         _startupSuppression?.Dispose();
         _startupSuppression = null;
+        ResetCoreViewer();
         if (_coreClient is not null)
         {
             try { _coreClient.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(5)); }
