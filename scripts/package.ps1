@@ -60,6 +60,19 @@ try {
     $MediationDll = Join-Path $RepoRoot 'native\termsvc-mediation\.build\backdesk-termsvc-mediation.dll'
     if (-not (Test-Path -LiteralPath $MediationDll)) { throw 'TermService mediation DLL was not produced.' }
     Copy-Item -LiteralPath $MediationDll -Destination (Join-Path $Stage 'backdesk-termsvc-mediation.dll')
+    & (Join-Path $RepoRoot 'native\session-rdp\build.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'Session RDP runtime build failed.' }
+    $SessionRdpFiles = @(
+        'backdesk-rdp-session.exe',
+        'libfreerdp3.dll', 'libfreerdp-client3.dll', 'libwinpr3.dll',
+        'libssl-3-x64.dll', 'libcrypto-3-x64.dll', 'zlib1.dll',
+        'libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll'
+    )
+    foreach ($Name in $SessionRdpFiles) {
+        $Source = Join-Path $RepoRoot ('native\session-rdp\.build\' + $Name)
+        if (-not (Test-Path -LiteralPath $Source)) { throw "Session RDP runtime file was not produced: $Source" }
+        Copy-Item -LiteralPath $Source -Destination (Join-Path $Stage $Name)
+    }
 } finally { Pop-Location }
 
 $Extract = Join-Path $Cache ('cua-extract-' + [Guid]::NewGuid().ToString('N'))

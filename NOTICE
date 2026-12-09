@@ -17,3 +17,10 @@ Copyright (c) 2022 llccd and the other contributors, under MIT. It uses the
 Zydis disassembler library and Zycore headers, Copyright (c) Florian Bernd
 and Joel Höner, under MIT. See third-party/TermWrap-MIT.txt,
 third-party/Zydis-MIT.txt, and third-party/Zycore-MIT.txt.
+
+The experimental ordinary-RDP runtime includes FreeRDP and OpenSSL under
+Apache-2.0; libc++ and libunwind under Apache-2.0 with LLVM Exceptions;
+winpthreads under the mingw-w64 MIT-style license; and zlib under the zlib
+license. See third-party/FreeRDP-Apache.txt, third-party/OpenSSL-Apache.txt,
+third-party/Libcxx-LICENSE.txt, third-party/Libunwind-LICENSE.txt,
+third-party/Winpthreads-COPYING.txt, and third-party/Zlib-LICENSE.txt.

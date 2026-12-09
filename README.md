@@ -197,7 +197,7 @@ TermService mediation 是独立、显式的侵入式系统配置步骤，不会�
 .\BackDesk.exe core mediation restore | Out-Host
 ```
 
-mediation 只在精确匹配的 `termsrv.dll` 版本/hash 上启用；如果 `ServiceDll` 已经是未知第三方值，BackDesk 会拒绝覆盖。安装前会记录原始注册表值，失败时按事务回滚；`core uninstall` 在删除 payload 前也会先恢复原始 `termsrv.dll` 入口，避免留下悬空路径。当前 mediation DLL 已通过不触碰系统服务的 owned-process 补丁匹配验证，但还没有完成真实 TermService 替换后的端到端 ordinary-RDP 验收。因此 `core` 后端仍不能声明为可用的普通桌面后端，不要把这个实验性边界当作发布承诺。
+mediation 只在完成行为验证的精确 `termsrv.dll` 版本/hash 上启用；如果 `ServiceDll` 已经是未知第三方值，BackDesk 会拒绝覆盖。安装前会记录原始注册表值，失败时按事务回滚；`core uninstall` 在删除 payload 前也会先恢复原始 `termsrv.dll` 入口，避免留下悬空路径。受控实机验证已经证明 install/restore 事务本身可以正确停止依赖服务、替换并恢复 `ServiceDll`；但当前 Windows 11 `termsrv.dll` `10.0.26100.9949` 只通过了不触碰系统服务的 owned-process 补丁匹配，真实 ordinary-RDP probe 仍停留在 `Conn` 并注销，未能分配独立桌面。因此该 hash 被标记为未支持，`core mediation precheck` 会阻止安装。便携包现在会包含完整 FreeRDP runtime 闭包；在未启用行为有效的 mediation 时，SessionCore 控制面能推进到启动 RDP client，但 client 会在桌面就绪前退出。`core` 后端仍不能声明为可用的普通桌面后端，不要把这个实验性边界当作发布承诺。
 
 ## 登录与排障
 
@@ -248,7 +248,7 @@ MCP 状态的 `inputMethod` 字段报告准备结果，无法确认恢复时会�
 
 ## 源码构建
 
-需要 Windows x64 和 .NET 10 SDK：
+需要 Windows x64、.NET 11 SDK、MSVC x64 工具链，以及用于实验性 ordinary-RDP runtime 的 MSYS2 clang64 CMake/Ninja 环境：
 
 ```powershell
 git clone https://github.com/sealpp/BackDesk.git
@@ -258,7 +258,7 @@ dotnet run --project tests/BackDesk.Checks
 .\scripts\package.ps1
 ```
 
-打包脚本校验锁定的 Cua 压缩包和可执行文件，生成包含运行时的目录、ZIP 和 SHA-256 文件。默认目录为 `artifacts/BackDesk-0.1.11-win-x64/`；输出目录必须尚不存在，可用 `-OutputDirectory` 指定新目录。
+打包脚本会构建 TermService mediation 和 `backdesk-rdp-session.exe`，但不会自动获取或构建 FreeRDP。需要先准备 FreeRDP 源树和与其匹配的 clang64/Ninja 构建树，再通过 `FREERDP_SOURCE_DIR`、`FREERDP_BUILD_DIR` 或 `native\session-rdp\build.ps1` 的参数指定；当前实机验证使用的是 FreeRDP 3.33.0（`5a10d7b6b79a2fbc62e8eba77085cd356dc303a6`）。打包脚本校验锁定的 Cua 压缩包和可执行文件，复制 FreeRDP/OpenSSL/Clang/zlib runtime 及许可证，生成包含运行时的目录、ZIP 和 SHA-256 文件。默认目录为 `artifacts/BackDesk-0.1.11-win-x64/`；输出目录必须尚不存在，可用 `-OutputDirectory` 指定新目录。
 
 下载受限时，可仅为组件下载指定代理：
 
