@@ -93,7 +93,7 @@ internal static class SessionCoreElevation
 {
     internal static async Task<string> RunElevatedAsync(string operation, CancellationToken cancel)
     {
-        if (operation is not ("install" or "uninstall" or "mediation-install" or "mediation-restore")) throw new ArgumentException("Unsupported elevated SessionCore operation: " + operation);
+        if (operation is not ("install" or "uninstall" or "repair" or "mediation-install" or "mediation-restore")) throw new ArgumentException("Unsupported elevated SessionCore operation: " + operation);
         if (SessionCoreInstaller.IsAdministrator) return await RunElevatedChildAsync(operation, null, cancel).ConfigureAwait(false);
 
         var resultFile = Path.Combine(Path.GetTempPath(), "backdesk-session-core-" + Guid.NewGuid().ToString("N") + ".json");
@@ -128,6 +128,7 @@ internal static class SessionCoreElevation
         {
             "install" => SessionCoreInstaller.Install(),
             "uninstall" => SessionCoreInstaller.Uninstall(),
+            "repair" => SessionCoreInstaller.Repair(),
             "mediation-install" => TermServiceMediationManager.Install(),
             "mediation-restore" => TermServiceMediationManager.Restore(),
             _ => throw new ArgumentException("Unsupported elevated SessionCore operation: " + operation)

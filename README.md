@@ -174,11 +174,14 @@ SessionCore 生命周期入口已接入 CLI：
 .\BackDesk.exe core install | Out-Host
 .\BackDesk.exe core uninstall | Out-Host
 
+# 从新便携包目录执行；保留账户、token 和机器状态，只事务化替换安装 payload
+.\BackDesk.exe core repair | Out-Host
+
 # 普通用户可运行；只通过 loopback 控制面轮换本用户可读的 token 文件
 .\BackDesk.exe core rotate-token | Out-Host
 ```
 
-安装成功后 BackDesk 会记录控制面 endpoint 和用户侧 token 文件，并自动切换到 `core`；卸载成功后自动切回 `child`。安装完成后的普通启动和使用不需要管理员权限；只有安装、卸载以及后续系统配置修复/还原类管理操作需要按需提权。
+安装成功后 BackDesk 会记录控制面 endpoint 和用户侧 token 文件，并自动切换到 `core`；卸载成功后自动切回 `child`。安装完成后的普通启动和使用不需要管理员权限；只有安装、卸载、repair 以及后续系统配置修复/还原类管理操作需要按需提权。`core repair` 会从当前执行所在的新便携包发布 payload，保留已有 managed accounts、控制 token、凭据和机器状态；如果 mediation 已启用，必须先执行 `core mediation restore`，完成 repair 后再重新评估和安装。
 
 TermService mediation 是独立、显式的侵入式系统配置步骤，不会在 `core install` 中自动启用：
 

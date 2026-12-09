@@ -8,7 +8,7 @@ internal static class CoreCommand
     internal static async Task<int> RunAsync(string[] arguments, TextWriter stdout, CancellationToken cancel)
     {
         if (arguments.Length == 0)
-            throw new ArgumentException("Core expects: status | install | uninstall | rotate-token | mediation status|precheck|install|restore | manage-elevated install|uninstall|mediation-install|mediation-restore --result <file>");
+            throw new ArgumentException("Core expects: status | install | uninstall | repair | rotate-token | mediation status|precheck|install|restore | manage-elevated install|uninstall|repair|mediation-install|mediation-restore --result <file>");
         var operation = arguments[0];
 
         if (operation == "status")
@@ -47,7 +47,7 @@ internal static class CoreCommand
             throw new ArgumentException("Unknown core mediation operation: " + mediationOperation);
         }
 
-        if (operation is "install" or "uninstall")
+        if (operation is "install" or "uninstall" or "repair")
         {
             RejectExtra(arguments, 1);
             var json = await SessionCoreElevation.RunElevatedAsync(operation, cancel).ConfigureAwait(false);

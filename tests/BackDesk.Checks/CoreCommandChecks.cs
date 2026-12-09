@@ -33,6 +33,7 @@ internal static class CoreCommandChecks
         {
             new[] { "install", "--bundle", "unused" },
             new[] { "uninstall", "--bundle", "unused" },
+            new[] { "repair", "unexpected" },
             new[] { "upgrade" }
         })
         {
@@ -71,6 +72,34 @@ internal static class CoreCommandChecks
             Require(!precheck.CanInstall, "Mediation precheck allowed installation despite a failed hard prerequisite.");
         if (!status.ServiceDllIsStock && !status.ServiceDllIsBackDesk)
             Require(!precheck.CanRestore, "Mediation precheck allowed replacement of an unknown third-party ServiceDll value.");
+        return Task.CompletedTask;
+    }
+
+    internal static Task RepairPayloadRestoreIsIdempotent()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "backdesk-repair-check-" + Guid.NewGuid().ToString("N"));
+        var install = Path.Combine(root, "install");
+        var backup = Path.Combine(root, "backup");
+        try
+        {
+            Directory.CreateDirectory(install);
+            Directory.CreateDirectory(backup);
+            File.WriteAllText(Path.Combine(install, "new.txt"), "new");
+            File.WriteAllText(Path.Combine(backup, "original.txt"), "original");
+            var stopCalls = 0;
+            SessionCoreInstaller.RestorePayloadBackup(install, backup, () => stopCalls++);
+            Require(stopCalls == 1, "The repair payload restore did not invoke the service stop callback.");
+            Require(File.Exists(Path.Combine(install, "original.txt")) && !File.Exists(Path.Combine(install, "new.txt")) && !Directory.Exists(backup),
+                "The repair payload restore did not replace the new payload with the backup exactly once.");
+            File.WriteAllText(Path.Combine(install, "survivor.txt"), "survivor");
+            SessionCoreInstaller.RestorePayloadBackup(install, backup, () => stopCalls++);
+            Require(stopCalls == 1 && File.Exists(Path.Combine(install, "survivor.txt")),
+                "A repeated repair rollback deleted the already-restored payload.");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
         return Task.CompletedTask;
     }
 

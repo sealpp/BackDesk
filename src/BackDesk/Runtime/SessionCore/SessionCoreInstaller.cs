@@ -17,6 +17,7 @@ internal sealed record SessionCoreManagementResult
     public string? ControlEndpoint { get; init; }
     public string? TokenFile { get; init; }
     public string? Error { get; init; }
+    public string? Warning { get; init; }
     public string[] CompletedSteps { get; init; } = [];
     public string[] RolledBackSteps { get; init; } = [];
 }
@@ -163,6 +164,61 @@ internal static class SessionCoreInstaller
         }
     }
 
+    internal static SessionCoreManagementResult Repair()
+    {
+        RequireAdministrator();
+        var completed = new List<string>();
+        var rolledBack = new List<string>();
+        var backupDirectory = SessionCoreLayout.InstallDirectory.TrimEnd('\\') + ".repair-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            if (!File.Exists(SessionCoreLayout.MetadataFile) || !SessionCoreServiceControl.Exists(SessionCoreLayout.ServiceName))
+                throw new InvalidOperationException("BackDesk SessionCore is not installed; use install instead of repair.");
+            if (!Directory.Exists(SessionCoreLayout.InstallDirectory))
+                throw new InvalidOperationException("The SessionCore installation directory is missing: " + SessionCoreLayout.InstallDirectory);
+            if (TermServiceMediationManager.Inspect().ServiceDllIsBackDesk)
+                throw new InvalidOperationException("Restore TermService mediation before repairing the SessionCore payload.");
+            if (string.Equals(Path.GetFullPath(AppContext.BaseDirectory).TrimEnd('\\'), Path.GetFullPath(SessionCoreLayout.InstallDirectory).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("core repair must run from a separate packaged payload, not from the installation directory.");
+
+            var metadata = JsonSerializer.Deserialize<SessionCoreInstallation>(File.ReadAllText(SessionCoreLayout.MetadataFile), Paths.Json)
+                ?? throw new InvalidOperationException("The SessionCore installation metadata is unreadable.");
+            using (var machineKey = Registry.LocalMachine.OpenSubKey(SessionCoreLayout.RegistryKeyPath, writable: false))
+            {
+                if (machineKey is null) throw new InvalidOperationException("The SessionCore machine registry key is missing; repair cannot safely update a partial installation.");
+            }
+            var originalRegistryVersion = ReadMachineRegistryVersion();
+            var originallyRunning = SessionCoreServiceControl.Query(SessionCoreLayout.ServiceName).State == SessionCoreServiceState.Running;
+
+            var steps = new List<SessionCoreTransactionStep>
+            {
+                new("stop-service", () => SessionCoreServiceControl.Stop(SessionCoreLayout.ServiceName, TimeSpan.FromSeconds(20)), () => StartSessionCoreIfNeeded(originallyRunning)),
+                new("move-current-payload", () => Directory.Move(SessionCoreLayout.InstallDirectory, backupDirectory), () => RestorePayloadBackup(SessionCoreLayout.InstallDirectory, backupDirectory, StopServiceBestEffort)),
+                new("publish-repair-payload", PublishPayload, () => RestorePayloadBackup(SessionCoreLayout.InstallDirectory, backupDirectory, StopServiceBestEffort)),
+                new("update-installation-metadata", () => WriteJson(SessionCoreLayout.MetadataFile, metadata with { Version = BuildInfo.Version }), () => WriteJson(SessionCoreLayout.MetadataFile, metadata)),
+                new("update-machine-registry", WriteMachineRegistry, () => WriteMachineRegistryVersion(originalRegistryVersion)),
+                new("start-service", StartAndVerifyService, () => StopServiceBestEffort()),
+                new("restore-original-service-state", () => RestoreInitialSessionCoreState(originallyRunning), () => { })
+            };
+            SessionCoreTransaction.Execute("repair", steps, completed, rolledBack);
+            string? cleanupWarning = null;
+            try
+            {
+                if (Directory.Exists(backupDirectory)) Directory.Delete(backupDirectory, recursive: true);
+                completed.Add("cleanup-repair-backup");
+            }
+            catch (Exception cleanupError)
+            {
+                cleanupWarning = "The repair payload backup could not be removed and remains at " + backupDirectory + ": " + cleanupError.Message;
+            }
+            return Result("repair", true, completed, rolledBack, null, cleanupWarning);
+        }
+        catch (Exception error)
+        {
+            return Result("repair", false, completed, rolledBack, error.Message);
+        }
+    }
+
     private static SessionCoreManagedAccount[] ReadManagedAccounts()
     {
         if (!File.Exists(SessionCoreLayout.MetadataFile)) return [];
@@ -170,7 +226,7 @@ internal static class SessionCoreInstaller
         return metadata?.Accounts ?? [];
     }
 
-    private static SessionCoreManagementResult Result(string operation, bool succeeded, List<string> completed, List<string> rolledBack, string? error) => new()
+    private static SessionCoreManagementResult Result(string operation, bool succeeded, List<string> completed, List<string> rolledBack, string? error, string? warning = null) => new()
     {
         Operation = operation,
         Succeeded = succeeded,
@@ -181,6 +237,7 @@ internal static class SessionCoreInstaller
         ControlEndpoint = SessionCoreLayout.ControlUri.ToString(),
         TokenFile = SessionCoreLayout.UserTokenFile,
         Error = error,
+        Warning = warning,
         CompletedSteps = [.. completed],
         RolledBackSteps = [.. rolledBack]
     };
@@ -188,6 +245,38 @@ internal static class SessionCoreInstaller
     private static void RequireAdministrator()
     {
         if (!IsAdministrator) throw new UnauthorizedAccessException("SessionCore machine management requires an elevated administrator process.");
+    }
+
+    internal static void RestorePayloadBackup(string installDirectory, string backupDirectory, Action stopService)
+    {
+        if (!Directory.Exists(backupDirectory)) return;
+        stopService();
+        if (Directory.Exists(installDirectory)) Directory.Delete(installDirectory, recursive: true);
+        Directory.Move(backupDirectory, installDirectory);
+    }
+
+    private static void StartSessionCoreIfNeeded(bool originallyRunning)
+    {
+        if (originallyRunning) SessionCoreServiceControl.Start(SessionCoreLayout.ServiceName, TimeSpan.FromSeconds(20));
+    }
+
+    private static void RestoreInitialSessionCoreState(bool originallyRunning)
+    {
+        if (!originallyRunning) SessionCoreServiceControl.Stop(SessionCoreLayout.ServiceName, TimeSpan.FromSeconds(20));
+    }
+
+    private static string? ReadMachineRegistryVersion()
+    {
+        using var key = Registry.LocalMachine.OpenSubKey(SessionCoreLayout.RegistryKeyPath, writable: false);
+        return key?.GetValue("Version") as string;
+    }
+
+    private static void WriteMachineRegistryVersion(string? version)
+    {
+        using var key = Registry.LocalMachine.OpenSubKey(SessionCoreLayout.RegistryKeyPath, writable: true)
+            ?? throw new InvalidOperationException("The SessionCore machine registry key is missing.");
+        if (version is null) key.DeleteValue("Version", throwOnMissingValue: false);
+        else key.SetValue("Version", version, RegistryValueKind.String);
     }
 
     private static void PublishPayload()
