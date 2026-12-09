@@ -59,6 +59,7 @@ var checks = new (string Name, Func<Task> Run)[]
     ("SessionCore token generation and hashing reject malformed secrets", CoreCommandChecks.TokenFormatAndHash),
     ("legacy bundle and upgrade arguments are rejected before host mutation", CoreCommandChecks.LegacyBundleAndUpgradeArgumentsAreRejectedBeforeHostMutation),
     ("core mediation malformed arguments are rejected before elevation", CoreCommandChecks.MediationArgumentsAreRejectedBeforeElevation),
+    ("SessionCore local credentials are host-qualified for workgroup CredSSP", CoreCommandChecks.SessionCoreCredentialDomainNormalization),
     ("core mediation precheck preserves hard prerequisite invariants", CoreCommandChecks.MediationPrecheckInvariants),
     ("repeated core repair rollback preserves the restored payload", CoreCommandChecks.RepairPayloadRestoreIsIdempotent),
     ("core rotate-token uses the control plane without token output", CoreCommandChecks.RotateTokenUsesControlPlaneWithoutTokenOutput),

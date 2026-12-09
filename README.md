@@ -197,7 +197,7 @@ TermService mediation 是独立、显式的侵入式系统配置步骤，不会�
 .\BackDesk.exe core mediation restore | Out-Host
 ```
 
-mediation 只在完成行为验证的精确 `termsrv.dll` 版本/hash 上启用；如果 `ServiceDll` 已经是未知第三方值，BackDesk 会拒绝覆盖。安装前会记录原始注册表值，失败时按事务回滚；`core uninstall` 在删除 payload 前也会先恢复原始 `termsrv.dll` 入口，避免留下悬空路径。受控实机验证已经证明 install/restore 事务本身可以正确停止依赖服务、替换并恢复 `ServiceDll`；但当前 Windows 11 `termsrv.dll` `10.0.26100.9949` 只通过了不触碰系统服务的 owned-process 补丁匹配，真实 ordinary-RDP probe 仍停留在 `Conn` 并注销，未能分配独立桌面。因此该 hash 被标记为未支持，`core mediation precheck` 会阻止安装。便携包现在会包含完整 FreeRDP runtime 闭包；在未启用行为有效的 mediation 时，SessionCore 控制面能推进到启动 RDP client，但 client 会在桌面就绪前退出。`core` 后端仍不能声明为可用的普通桌面后端，不要把这个实验性边界当作发布承诺。
+mediation 只在完成行为验证的精确 `termsrv.dll` 版本/hash 上启用；如果 `ServiceDll` 已经是未知第三方值，BackDesk 会拒绝覆盖。安装前会记录原始注册表值，失败时按事务回滚；`core uninstall` 在删除 payload 前也会先恢复原始 `termsrv.dll` 入口，避免留下悬空路径。受控实机验证已经覆盖 Windows 11 `termsrv.dll` `10.0.26100.9949`：install/restore 事务可以正确停止依赖服务、替换并恢复 `ServiceDll`；live-service patch 生效后，SessionCore `/start` 成功创建 `BdCoreA` 的 independent ordinary-RDP Active desktop，目标会话 proxy 与 CUA MCP `initialize` 成功，`/stop` 成功结束并清理会话，最后自动恢复 stock `termsrv.dll`。这仍是精确 hash 上的实验性后端；不同 Windows 更新、第三方安全软件和会话策略仍可能影响可用性，不要把单次受控验证当作全面兼容性保证。便携包包含完整 FreeRDP runtime 闭包。
 
 ## 登录与排障
 

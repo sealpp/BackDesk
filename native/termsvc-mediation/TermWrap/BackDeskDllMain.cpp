@@ -30,15 +30,8 @@ static void debugLog(const char* message, DWORD value) {
     }
     *cursor++ = '\r';
     *cursor++ = '\n';
-    const HANDLE file = CreateFileW(L"\\\\?\\C:\\Windows\\Temp\\backdesk-termsvc-mediation-debug.log",
-                                    FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return;
-    LARGE_INTEGER zero{};
-    SetFilePointerEx(file, zero, nullptr, FILE_END);
-    DWORD written = 0;
-    WriteFile(file, line, static_cast<DWORD>(cursor - line), &written, nullptr);
-    CloseHandle(file);
+    *cursor = '\0';
+    OutputDebugStringA(line);
 }
 
 namespace {

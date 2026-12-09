@@ -27,6 +27,20 @@ internal static class CoreCommandChecks
         return Task.CompletedTask;
     }
 
+    internal static Task SessionCoreCredentialDomainNormalization()
+    {
+        var local = new SessionCoreInstanceConfiguration { Name = "BdCoreA", UserName = "BdCoreA" };
+        Require(local.CredentialUserName() == Environment.MachineName + "\\BdCoreA",
+            "The local SessionCore credential was not host-qualified for workgroup CredSSP.");
+        var explicitDomain = new SessionCoreInstanceConfiguration { Name = "BdCoreA", UserName = "BdCoreA", Domain = "EXPLICIT" };
+        Require(explicitDomain.CredentialUserName() == "EXPLICIT\\BdCoreA",
+            "An explicit SessionCore credential domain was rewritten unexpectedly.");
+        var upn = new SessionCoreInstanceConfiguration { Name = "BdCoreA", UserName = "user@example.test", Domain = "IGNORED" };
+        Require(upn.CredentialUserName() == "user@example.test",
+            "A UPN SessionCore credential was rewritten unexpectedly.");
+        return Task.CompletedTask;
+    }
+
     internal static async Task LegacyBundleAndUpgradeArgumentsAreRejectedBeforeHostMutation()
     {
         foreach (var arguments in new[]

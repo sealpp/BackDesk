@@ -24,7 +24,12 @@ internal sealed record SessionCoreInstanceConfiguration
             throw new InvalidDataException("Invalid SessionCore RDP dimensions.");
     }
 
-    internal string CredentialUserName() => UserName.Contains('@') ? UserName : Domain + "\\" + UserName;
+    internal string CredentialUserName()
+    {
+        if (UserName.Contains('@')) return UserName;
+        var credentialDomain = Domain == "." ? Environment.MachineName : Domain;
+        return credentialDomain + "\\" + UserName;
+    }
 }
 
 internal sealed record SessionCoreHostConfiguration

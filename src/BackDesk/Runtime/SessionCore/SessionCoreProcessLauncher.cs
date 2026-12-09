@@ -9,11 +9,25 @@ namespace BackDesk.Runtime.SessionCore;
 internal sealed class SessionCoreOwnedProcess : IDisposable
 {
     private readonly Process process;
+    private readonly object outputGate = new();
+    private string stdoutTail = "";
+    private string stderrTail = "";
     internal SessionCoreOwnedProcess(Process process) => this.process = process;
     internal int Id => process.Id;
     internal bool HasExited => process.HasExited;
     internal int? ExitCode => HasExited ? process.ExitCode : null;
     internal StreamWriter? Input { get; init; }
+    internal string StdoutTail { get { lock (outputGate) return stdoutTail; } }
+    internal string StderrTail { get { lock (outputGate) return stderrTail; } }
+    internal void AppendStdout(string line) => Append(ref stdoutTail, line);
+    internal void AppendStderr(string line) => Append(ref stderrTail, line);
+    private void Append(ref string target, string line)
+    {
+        lock (outputGate)
+        {
+            target = (target + line + '\n').Length <= 8192 ? target + line + '\n' : (target + line + '\n')[^8192..];
+        }
+    }
     internal void KillTree()
     {
         try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
@@ -35,13 +49,17 @@ internal static class SessionCoreProcessLauncher
             CreateNoWindow = true,
             WorkingDirectory = workingDirectory,
             RedirectStandardInput = true,
+            RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         var process = Process.Start(start) ?? throw new IOException("Could not start the SessionCore RDP client.");
-        _ = Task.Run(() => DrainStderrAsync(process));
-        return new SessionCoreOwnedProcess(process) { Input = process.StandardInput };
+        var owned = new SessionCoreOwnedProcess(process) { Input = process.StandardInput };
+        _ = Task.Run(() => DrainStandardOutputAsync(process, owned));
+        _ = Task.Run(() => DrainStandardErrorAsync(process, owned));
+        return owned;
     }
 
     internal static SessionCoreOwnedProcess StartInSession(string executable, IReadOnlyList<string> arguments,
@@ -90,9 +108,15 @@ internal static class SessionCoreProcessLauncher
         finally { CloseHandle(userToken); }
     }
 
-    private static async Task DrainStderrAsync(Process process)
+    private static async Task DrainStandardOutputAsync(Process process, SessionCoreOwnedProcess owned)
     {
-        try { while (await process.StandardError.ReadLineAsync().ConfigureAwait(false) is not null) { } }
+        try { while (await process.StandardOutput.ReadLineAsync().ConfigureAwait(false) is { } line) owned.AppendStdout(line); }
+        catch { }
+    }
+
+    private static async Task DrainStandardErrorAsync(Process process, SessionCoreOwnedProcess owned)
+    {
+        try { while (await process.StandardError.ReadLineAsync().ConfigureAwait(false) is { } line) owned.AppendStderr(line); }
         catch { }
     }
 

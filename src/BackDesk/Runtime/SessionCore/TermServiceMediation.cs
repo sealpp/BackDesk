@@ -78,8 +78,8 @@ internal static class TermServiceMediationManager
 
     private static readonly HashSet<string> BehaviorValidatedTermsrvSha256 = new(StringComparer.OrdinalIgnoreCase)
     {
-        // The earlier live failure used REG_SZ for ServiceDll, so the mediation DLL never loaded.
-        // Treat the exact matched image as behaviorally eligible pending a fresh live regression probe.
+        // Live validation created and stopped an independent ordinary-RDP SessionCore desktop.
+        // The earlier failure used REG_SZ for ServiceDll, so the mediation DLL never loaded.
         "e40261e4ee89f4dc9b4a3ea23b53631aac2868d533a3930b92a9c821a2bf9456"
     };
 
@@ -141,7 +141,7 @@ internal static class TermServiceMediationManager
             TermsrvPatchPatternMatched = patternMatched,
             TermsrvSupportEvidence = supported
                 ? "behavior-validated-ordinary-rdp"
-                : patternMatched ? "owned-process-pattern-match-only; live ordinary-rdp allocation failed on this exact image" : null,
+                : patternMatched ? "owned-process-pattern-match-only; live ordinary-rdp behavior not yet validated on this exact image" : null,
             ServiceDll = serviceDll,
             ServiceDllKind = serviceDllKind,
             ExpandedServiceDll = expandedServiceDll,

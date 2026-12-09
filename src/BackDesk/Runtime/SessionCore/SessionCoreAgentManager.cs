@@ -253,6 +253,19 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
             return key?.GetValue("PortNumber", 3389) is int port and > 0 and <= 65535 ? port : 3389;
         }
 
+        private static string RdpDiagnostics(SessionCoreOwnedProcess rdp)
+        {
+            static string Compact(string value)
+            {
+                var compact = value.Replace('\r', ' ').Replace('\n', '|').Trim();
+                return compact.Length <= 1500 ? compact : compact[^1500..];
+            }
+            var stdout = Compact(rdp.StdoutTail);
+            var stderr = Compact(rdp.StderrTail);
+            if (stdout.Length == 0 && stderr.Length == 0) return "";
+            return " RDP stdout: " + stdout + " RDP stderr: " + stderr;
+        }
+
         private static async Task<SessionCoreWtsSession> WaitForSessionAsync(SessionCoreInstanceConfiguration instance,
             IReadOnlyList<SessionCoreWtsSession> baseline, long startedFileTime, SessionCoreOwnedProcess rdp, CancellationToken cancel)
         {
@@ -260,7 +273,7 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
             while (DateTimeOffset.UtcNow < deadline)
             {
                 cancel.ThrowIfCancellationRequested();
-                if (rdp.HasExited) throw new IOException("The SessionCore RDP client exited before the desktop became ready (exit code " + rdp.ExitCode + ").");
+                if (rdp.HasExited) throw new IOException("The SessionCore RDP client exited before the desktop became ready (exit code " + rdp.ExitCode + ")." + RdpDiagnostics(rdp));
                 var sessions = SessionCoreWindowsSessions.Read();
                 var candidates = sessions.Where(session => string.Equals(session.ClientName, instance.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
                 if (candidates.Length > 1) throw new InvalidOperationException("The SessionCore client name identifies multiple Windows sessions.");
