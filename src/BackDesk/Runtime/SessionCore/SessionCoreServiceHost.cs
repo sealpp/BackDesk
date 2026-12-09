@@ -52,6 +52,7 @@ internal sealed class SessionCoreControlServer : IDisposable
     private readonly HttpListener listener = new();
     private readonly CancellationTokenSource stopped = new();
     private readonly object rotationGate = new();
+    private readonly SessionCoreAgentManager agents;
     private Task? loop;
     private SessionCoreServiceSettings settings;
     private string currentHash;
@@ -62,6 +63,7 @@ internal sealed class SessionCoreControlServer : IDisposable
     {
         this.settingsPath = settingsPath;
         settings = LoadSettings(settingsPath);
+        agents = new SessionCoreAgentManager(settings.StateDirectory, settings.InstallDirectory);
         currentHash = settings.ControlTokenSha256;
         LoadTokenState();
     }
@@ -79,6 +81,7 @@ internal sealed class SessionCoreControlServer : IDisposable
         try { listener.Stop(); } catch { }
         try { loop?.Wait(TimeSpan.FromSeconds(3)); } catch { }
         listener.Close();
+        try { agents.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(10)); } catch { }
         stopped.Dispose();
     }
 
@@ -113,8 +116,35 @@ internal sealed class SessionCoreControlServer : IDisposable
 
             if (context.Request.HttpMethod == "GET" && path == "api/agents")
             {
-                await WriteJsonAsync(context, HttpStatusCode.OK, Array.Empty<object>()).ConfigureAwait(false);
+                await WriteJsonAsync(context, HttpStatusCode.OK, agents.Read()).ConfigureAwait(false);
                 return;
+            }
+
+            var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length == 4 && segments[0] == "api" && segments[1] == "agents")
+            {
+                var agentId = Uri.UnescapeDataString(segments[2]);
+                if (context.Request.HttpMethod == "POST" && segments[3] == "start")
+                {
+                    var snapshot = await agents.StartAsync(agentId, stopped.Token).ConfigureAwait(false);
+                    await WriteJsonAsync(context, HttpStatusCode.OK, snapshot).ConfigureAwait(false);
+                    return;
+                }
+                if (context.Request.HttpMethod == "POST" && segments[3] == "stop")
+                {
+                    await agents.StopAsync(agentId).ConfigureAwait(false);
+                    await WriteJsonAsync(context, HttpStatusCode.OK, new { stopped = true }).ConfigureAwait(false);
+                    return;
+                }
+                if (context.Request.HttpMethod == "POST" && segments[3] == "rpc")
+                {
+                    using var memory = new MemoryStream();
+                    await context.Request.InputStream.CopyToAsync(memory).ConfigureAwait(false);
+                    if (memory.Length is <= 0 or > SessionCoreIpc.MaxFrameBytes) throw new InvalidDataException("Invalid Agent RPC frame size.");
+                    var response = await agents.SendAsync(agentId, memory.ToArray(), stopped.Token).ConfigureAwait(false);
+                    await WriteRawJsonAsync(context, HttpStatusCode.OK, response).ConfigureAwait(false);
+                    return;
+                }
             }
 
             if (context.Request.HttpMethod == "POST" && path == "api/control/token/rotate")
@@ -146,7 +176,7 @@ internal sealed class SessionCoreControlServer : IDisposable
         installDirectory = settings.InstallDirectory,
         capabilities = new[] { "service-control-plane", "token-authentication", "token-rotation", "managed-lifecycle" },
         pendingCapabilities = new[] { "ordinary-rdp-session-plugin", "termservice-shim-plugin" },
-        agents = Array.Empty<object>()
+        agents = agents.Read()
     };
 
     private object RotateToken()
@@ -241,6 +271,14 @@ internal sealed class SessionCoreControlServer : IDisposable
         if (settings.ControlPort is < 1 or > 65535) throw new InvalidDataException("SessionCore control port is invalid.");
         if (!SessionCoreTokens.IsHexToken(settings.ControlTokenSha256)) throw new InvalidDataException("SessionCore token hash must be SHA-256 hex.");
         return settings;
+    }
+
+    private static async Task WriteRawJsonAsync(HttpListenerContext context, HttpStatusCode status, ReadOnlyMemory<byte> payload)
+    {
+        context.Response.StatusCode = (int)status;
+        context.Response.ContentType = "application/json; charset=utf-8";
+        context.Response.ContentLength64 = payload.Length;
+        await context.Response.OutputStream.WriteAsync(payload).ConfigureAwait(false);
     }
 
     private static async Task WriteJsonAsync(HttpListenerContext context, HttpStatusCode status, object payload)

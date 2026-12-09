@@ -23,6 +23,8 @@ internal static class Program
                 SessionCoreServiceEntry.Run();
                 return 0;
             }
+            if (args.FirstOrDefault() == "core-agent-proxy")
+                return SessionCoreAgentProxy.RunAsync(args).GetAwaiter().GetResult();
             var options = Options.Parse(args);
             Paths.SetChannel(options.Channel);
             if (Paths.ParentSessionId == 0) throw new InvalidOperationException("Run BackDesk in your signed-in Windows session.");

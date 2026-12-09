@@ -9,6 +9,7 @@
 *.user
 **/bin/
 **/obj/
+/native/*/.build/
 /.vs/
 .DS_Store
 Thumbs.db

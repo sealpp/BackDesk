@@ -99,6 +99,7 @@ internal static class SessionCoreInstaller
             var tokenHash = SessionCoreTokens.Sha256Hex(token);
             var ownerSid = SessionCoreLayout.UserTokenOwnerSid;
             if (string.IsNullOrWhiteSpace(ownerSid)) throw new InvalidOperationException("The installing Windows user has no SID.");
+            IReadOnlyList<(SessionCoreManagedAccount Account, string Password)> provisioned = [];
 
             var steps = new List<SessionCoreTransactionStep>
             {
@@ -106,11 +107,14 @@ internal static class SessionCoreInstaller
                     () => Directory.CreateDirectory(SessionCoreLayout.MachineStateDirectory),
                     () => RemoveDirectoryIfOwned(SessionCoreLayout.MachineStateDirectory)),
                 new("publish-payload", PublishPayload, () => RemoveDirectoryIfOwned(SessionCoreLayout.InstallDirectory)),
+                new("provision-session-accounts",
+                    () => provisioned = ProvisionSessionAccounts(),
+                    () => SessionCoreAccounts.DeleteAll(provisioned.Select(value => value.Account))),
                 new("write-machine-registry", WriteMachineRegistry, DeleteMachineRegistry),
                 new("write-control-token", () => SessionCoreTokens.WriteUserTokenFile(SessionCoreLayout.UserTokenFile, ownerSid, token),
                     () => DeleteFileIfExists(SessionCoreLayout.UserTokenFile)),
                 new("write-service-settings", () => WriteServiceSettings(tokenHash), () => DeleteFileIfExists(SessionCoreLayout.ServiceSettingsFile)),
-                new("write-installation-metadata", WriteInstallationMetadata, () => DeleteFileIfExists(SessionCoreLayout.MetadataFile)),
+                new("write-installation-metadata", () => WriteInstallationMetadata(provisioned.Select(value => value.Account).ToArray()), () => DeleteFileIfExists(SessionCoreLayout.MetadataFile)),
                 new("create-service", CreateService, () => SessionCoreServiceControl.Delete(SessionCoreLayout.ServiceName)),
                 new("start-service", StartAndVerifyService, () => StopServiceBestEffort())
             };
@@ -130,10 +134,12 @@ internal static class SessionCoreInstaller
         var rolledBack = new List<string>();
         try
         {
+            var accounts = ReadManagedAccounts();
             var steps = new List<SessionCoreTransactionStep>
             {
                 new("stop-service", () => SessionCoreServiceControl.Stop(SessionCoreLayout.ServiceName, TimeSpan.FromSeconds(20)), () => { }),
                 new("delete-service", () => SessionCoreServiceControl.Delete(SessionCoreLayout.ServiceName), () => { }),
+                new("delete-managed-accounts", () => SessionCoreAccounts.DeleteAll(accounts), () => { }),
                 new("delete-machine-registry", DeleteMachineRegistry, () => { }),
                 new("delete-installation-payload", () => RemoveDirectoryIfOwned(SessionCoreLayout.InstallDirectory), () => { }),
                 new("delete-machine-state", () => RemoveDirectoryIfOwned(SessionCoreLayout.MachineStateDirectory), () => { }),
@@ -147,6 +153,13 @@ internal static class SessionCoreInstaller
         {
             return Result("uninstall", false, completed, rolledBack, error.Message);
         }
+    }
+
+    private static SessionCoreManagedAccount[] ReadManagedAccounts()
+    {
+        if (!File.Exists(SessionCoreLayout.MetadataFile)) return [];
+        var metadata = JsonSerializer.Deserialize<SessionCoreInstallation>(File.ReadAllText(SessionCoreLayout.MetadataFile), Paths.Json);
+        return metadata?.Accounts ?? [];
     }
 
     private static SessionCoreManagementResult Result(string operation, bool succeeded, List<string> completed, List<string> rolledBack, string? error) => new()
@@ -191,6 +204,27 @@ internal static class SessionCoreInstaller
         if (!File.Exists(SessionCoreLayout.ServiceExecutable)) throw new IOException("The payload publication did not produce " + SessionCoreLayout.ServiceExecutable);
     }
 
+    private static IReadOnlyList<(SessionCoreManagedAccount Account, string Password)> ProvisionSessionAccounts()
+    {
+        var provisioned = SessionCoreAccounts.ProvisionAll();
+        try
+        {
+            var instances = new List<SessionCoreInstanceConfiguration>();
+            foreach (var (account, password) in provisioned)
+            {
+                SessionCoreCredentialStore.Save(SessionCoreLayout.MachineStateDirectory, account.Name, password);
+                instances.Add(new SessionCoreInstanceConfiguration { Name = account.Name, UserName = account.Name, Domain = "." });
+            }
+            new SessionCoreHostConfiguration { Instances = [.. instances] }.Save(SessionCoreLayout.MachineStateDirectory);
+            return provisioned;
+        }
+        catch
+        {
+            SessionCoreAccounts.DeleteAll(provisioned.Select(value => value.Account));
+            throw;
+        }
+    }
+
     private static void WriteMachineRegistry()
     {
         using var key = Registry.LocalMachine.CreateSubKey(SessionCoreLayout.RegistryKeyPath, writable: true)
@@ -220,7 +254,7 @@ internal static class SessionCoreInstaller
         });
     }
 
-    private static void WriteInstallationMetadata()
+    private static void WriteInstallationMetadata(SessionCoreManagedAccount[] accounts)
     {
         WriteJson(SessionCoreLayout.MetadataFile, new SessionCoreInstallation
         {
@@ -232,6 +266,7 @@ internal static class SessionCoreInstaller
             TokenFile = SessionCoreLayout.UserTokenFile,
             TokenOwnerSid = SessionCoreLayout.UserTokenOwnerSid,
             ControlEndpoint = SessionCoreLayout.ControlUri.ToString(),
+            Accounts = accounts,
             InstalledAt = DateTimeOffset.UtcNow.ToString("O")
         });
     }

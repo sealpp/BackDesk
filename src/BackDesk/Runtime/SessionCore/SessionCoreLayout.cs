@@ -34,6 +34,7 @@ internal sealed record SessionCoreInstallation
     public required string TokenFile { get; init; }
     public required string TokenOwnerSid { get; init; }
     public required string ControlEndpoint { get; init; }
+    public SessionCoreManagedAccount[] Accounts { get; init; } = [];
     public required string InstalledAt { get; init; }
 }
 
