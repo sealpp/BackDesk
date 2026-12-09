@@ -10,6 +10,7 @@ internal sealed record TermServiceMediationStatus
     public string? TermsrvFileVersion { get; init; }
     public string? TermsrvSha256 { get; init; }
     public bool TermsrvSupported { get; init; }
+    public bool TermsrvPatchPatternMatched { get; init; }
     public string? TermsrvSupportEvidence { get; init; }
     public string? ServiceDll { get; init; }
     public string? ServiceDllKind { get; init; }
@@ -20,6 +21,7 @@ internal sealed record TermServiceMediationStatus
     public bool PayloadPresent { get; init; }
     public string? PayloadPath { get; init; }
     public SessionCoreServiceState ServiceState { get; init; }
+    public string[] RunningDependentServices { get; init; } = [];
     public string? Error { get; init; }
     public bool RequiresElevatedManagement { get; init; } = true;
 }
@@ -67,12 +69,14 @@ internal static class TermServiceMediationManager
     private const string StockServiceDll = @"%SystemRoot%\System32\termsrv.dll";
     private const string StockServiceDllKind = "ExpandString";
 
-    private static readonly HashSet<string> SupportedTermsrvSha256 = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> PatternMatchedTermsrvSha256 = new(StringComparer.OrdinalIgnoreCase)
     {
-        // Windows 11 24H2 termsrv.dll 10.0.26100.9949. The pinned mediation build
-        // matched and patched this image in an owned-process validation without touching the service.
+        // Windows 11 24H2 termsrv.dll 10.0.26100.9949. Owned-process patching matched,
+        // but a live ordinary-RDP allocation probe still failed on this exact image.
         "e40261e4ee89f4dc9b4a3ea23b53631aac2868d533a3930b92a9c821a2bf9456"
     };
+
+    private static readonly HashSet<string> BehaviorValidatedTermsrvSha256 = new(StringComparer.OrdinalIgnoreCase);
 
     internal static TermServiceMediationStatus Inspect()
     {
@@ -106,10 +110,19 @@ internal static class TermServiceMediationManager
         {
             serviceState = SessionCoreServiceState.Unknown;
         }
+        var runningDependents = Array.Empty<string>();
+        try
+        {
+            runningDependents = RunningTermServiceDependents();
+        }
+        catch
+        {
+        }
 
         var fileVersion = File.Exists(termsrvPath) ? System.Diagnostics.FileVersionInfo.GetVersionInfo(termsrvPath).FileVersion : null;
         var hash = File.Exists(termsrvPath) ? Sha256File(termsrvPath) : null;
-        var supported = hash is not null && SupportedTermsrvSha256.Contains(hash);
+        var patternMatched = hash is not null && PatternMatchedTermsrvSha256.Contains(hash);
+        var supported = hash is not null && BehaviorValidatedTermsrvSha256.Contains(hash);
         var stock = IsSamePath(expandedServiceDll, termsrvPath);
         var payloadPath = SessionCoreLayout.MediationDll;
         var backDesk = IsSamePath(expandedServiceDll, payloadPath);
@@ -120,7 +133,10 @@ internal static class TermServiceMediationManager
             TermsrvFileVersion = fileVersion,
             TermsrvSha256 = hash,
             TermsrvSupported = supported,
-            TermsrvSupportEvidence = supported ? "owned-process-pattern-match" : null,
+            TermsrvPatchPatternMatched = patternMatched,
+            TermsrvSupportEvidence = supported
+                ? "behavior-validated-ordinary-rdp"
+                : patternMatched ? "owned-process-pattern-match-only; live ordinary-rdp allocation failed on this exact image" : null,
             ServiceDll = serviceDll,
             ServiceDllKind = serviceDllKind,
             ExpandedServiceDll = expandedServiceDll,
@@ -130,6 +146,7 @@ internal static class TermServiceMediationManager
             PayloadPresent = File.Exists(payloadPath),
             PayloadPath = File.Exists(payloadPath) ? payloadPath : null,
             ServiceState = serviceState,
+            RunningDependentServices = runningDependents,
             Error = error
         };
     }
@@ -149,6 +166,8 @@ internal static class TermServiceMediationManager
             warnings.Add("installation or restoration briefly stops and restarts TermService; active RDP sessions may disconnect");
             warnings.Add("endpoint protection software may flag the service mediation DLL or memory patching behavior");
         }
+        if (status.RunningDependentServices.Length > 0)
+            warnings.Add("dependent services will briefly stop and restart: " + string.Join(", ", status.RunningDependentServices));
         var canInstall = blocking.Count == 0 && status.ServiceDllIsStock && !status.ServiceDllIsBackDesk;
         var canRestore = status.ServiceDllIsStock || status.ServiceDllIsBackDesk;
         return new TermServiceMediationPrecheck
@@ -183,6 +202,7 @@ internal static class TermServiceMediationManager
             var originalServiceDll = status.ServiceDll;
             var originalKind = status.ServiceDllKind;
             var originallyRunning = status.ServiceState == SessionCoreServiceState.Running;
+            var dependentServices = RunningTermServiceDependents();
             var payloadHash = Sha256File(SessionCoreLayout.MediationDll);
             var state = new TermServiceMediationState
             {
@@ -199,11 +219,11 @@ internal static class TermServiceMediationManager
             var steps = new List<SessionCoreTransactionStep>
             {
                 new("write-mediation-state", () => WriteState(state), () => DeleteFileIfExists(SessionCoreLayout.MediationStateFile)),
-                new("stop-termservice", () => SessionCoreServiceControl.Stop(TermServiceName, TimeSpan.FromSeconds(20)), () => StartTermServiceIfNeeded(originallyRunning)),
-                new("write-mediation-service-dll", () => WriteServiceDll(SessionCoreLayout.MediationDll, RegistryValueKind.String), () => RestoreAndRestartServiceDll(originalServiceDll, originalKind, originallyRunning)),
-                new("start-termservice", () => SessionCoreServiceControl.Start(TermServiceName, TimeSpan.FromSeconds(20)), () => RestoreAndRestartServiceDll(originalServiceDll, originalKind, originallyRunning)),
-                new("verify-mediation-service", () => VerifyInstalled(), () => RestoreAndRestartServiceDll(originalServiceDll, originalKind, originallyRunning)),
-                new("restore-original-service-state", () => RestoreInitialRunningState(originallyRunning), () => { })
+                new("stop-termservice-tree", () => StopTermServiceTree(dependentServices), () => StartTermServiceIfNeeded(originallyRunning, dependentServices)),
+                new("write-mediation-service-dll", () => WriteServiceDll(SessionCoreLayout.MediationDll, RegistryValueKind.String), () => RestoreAndRestartServiceDll(originalServiceDll, originalKind, originallyRunning, dependentServices)),
+                new("start-termservice-tree", () => StartTermServiceTree(dependentServices), () => RestoreAndRestartServiceDll(originalServiceDll, originalKind, originallyRunning, dependentServices)),
+                new("verify-mediation-service", () => VerifyInstalled(), () => RestoreAndRestartServiceDll(originalServiceDll, originalKind, originallyRunning, dependentServices)),
+                new("restore-original-service-state", () => RestoreInitialRunningState(originallyRunning, dependentServices), () => { })
             };
             SessionCoreTransaction.Execute("mediation-install", steps, completed, rolledBack);
             return Result("mediation-install", true, completed, rolledBack, null);
@@ -225,6 +245,7 @@ internal static class TermServiceMediationManager
             var currentServiceDll = status.ServiceDll;
             var currentKind = status.ServiceDllKind ?? RegistryValueKind.String.ToString();
             var originallyRunning = status.ServiceState == SessionCoreServiceState.Running;
+            var dependentServices = RunningTermServiceDependents();
             if (status.ServiceDllIsStock)
             {
                 MarkStateRestoredIfPresent();
@@ -241,11 +262,11 @@ internal static class TermServiceMediationManager
 
             var steps = new List<SessionCoreTransactionStep>
             {
-                new("stop-termservice", () => SessionCoreServiceControl.Stop(TermServiceName, TimeSpan.FromSeconds(20)), () => StartTermServiceIfNeeded(originallyRunning)),
-                new("restore-stock-service-dll", () => RestoreServiceDll(restoreValue, restoreKind), () => RestoreAndRestartServiceDll(currentServiceDll, currentKind, originallyRunning)),
-                new("start-termservice", () => SessionCoreServiceControl.Start(TermServiceName, TimeSpan.FromSeconds(20)), () => RestoreAndRestartServiceDll(currentServiceDll, currentKind, originallyRunning)),
-                new("verify-stock-service", () => VerifyRestored(), () => RestoreAndRestartServiceDll(currentServiceDll, currentKind, originallyRunning)),
-                new("restore-original-service-state", () => RestoreInitialRunningState(originallyRunning), () => { })
+                new("stop-termservice-tree", () => StopTermServiceTree(dependentServices), () => StartTermServiceIfNeeded(originallyRunning, dependentServices)),
+                new("restore-stock-service-dll", () => RestoreServiceDll(restoreValue, restoreKind), () => RestoreAndRestartServiceDll(currentServiceDll, currentKind, originallyRunning, dependentServices)),
+                new("start-termservice-tree", () => StartTermServiceTree(dependentServices), () => RestoreAndRestartServiceDll(currentServiceDll, currentKind, originallyRunning, dependentServices)),
+                new("verify-stock-service", () => VerifyRestored(), () => RestoreAndRestartServiceDll(currentServiceDll, currentKind, originallyRunning, dependentServices)),
+                new("restore-original-service-state", () => RestoreInitialRunningState(originallyRunning, dependentServices), () => { })
             };
             SessionCoreTransaction.Execute("mediation-restore", steps, completed, rolledBack);
             MarkStateRestoredIfPresent();
@@ -271,23 +292,59 @@ internal static class TermServiceMediationManager
         if (status.ServiceState != SessionCoreServiceState.Running) throw new InvalidOperationException("TermService is not running after mediation restoration.");
     }
 
-    private static void RestoreAndRestartServiceDll(string value, string kind, bool shouldRun)
+    private static void RestoreAndRestartServiceDll(string value, string kind, bool shouldRun, string[] dependentServices)
     {
         RestoreServiceDll(value, kind);
-        try { SessionCoreServiceControl.Stop(TermServiceName, TimeSpan.FromSeconds(20)); } catch { }
-        if (shouldRun) SessionCoreServiceControl.Start(TermServiceName, TimeSpan.FromSeconds(20));
+        try { StopTermServiceTree(dependentServices); } catch { }
+        if (shouldRun) StartTermServiceTree(dependentServices);
     }
 
-    private static void RestoreInitialRunningState(bool originallyRunning)
+    private static void RestoreInitialRunningState(bool originallyRunning, string[] dependentServices)
     {
-        if (!originallyRunning) SessionCoreServiceControl.Stop(TermServiceName, TimeSpan.FromSeconds(20));
+        if (!originallyRunning) StopTermServiceTree(dependentServices);
     }
 
-    private static void StartTermServiceIfNeeded(bool originallyRunning)
+    private static void StartTermServiceIfNeeded(bool originallyRunning, string[] dependentServices)
     {
         if (!originallyRunning) return;
-        try { SessionCoreServiceControl.Start(TermServiceName, TimeSpan.FromSeconds(20)); }
+        try { StartTermServiceTree(dependentServices); }
         catch { }
+    }
+
+    private static string[] RunningTermServiceDependents()
+    {
+        using var controller = new System.ServiceProcess.ServiceController(TermServiceName);
+        return [.. controller.DependentServices
+            .Where(service => service.Status == System.ServiceProcess.ServiceControllerStatus.Running)
+            .Select(service => service.ServiceName)];
+    }
+
+    private static void StopTermServiceTree(string[] dependentServices)
+    {
+        var stopped = new List<string>();
+        try
+        {
+            foreach (var dependent in dependentServices)
+            {
+                SessionCoreServiceControl.Stop(dependent, TimeSpan.FromSeconds(20));
+                stopped.Add(dependent);
+            }
+            SessionCoreServiceControl.Stop(TermServiceName, TimeSpan.FromSeconds(20));
+        }
+        catch
+        {
+            foreach (var dependent in stopped.AsEnumerable().Reverse())
+            {
+                try { SessionCoreServiceControl.Start(dependent, TimeSpan.FromSeconds(20)); } catch { }
+            }
+            throw;
+        }
+    }
+
+    private static void StartTermServiceTree(string[] dependentServices)
+    {
+        SessionCoreServiceControl.Start(TermServiceName, TimeSpan.FromSeconds(20));
+        foreach (var dependent in dependentServices) SessionCoreServiceControl.Start(dependent, TimeSpan.FromSeconds(20));
     }
 
     private static void WriteServiceDll(string value, RegistryValueKind kind)

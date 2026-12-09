@@ -67,7 +67,7 @@ internal static class SessionCoreServiceControl
         {
             var error = Marshal.GetLastWin32Error();
             const int ErrorServiceAlreadyRunning = 1056;
-            if (error != ErrorServiceAlreadyRunning) throw new Win32Exception(error, "Could not start " + name);
+            if (error != ErrorServiceAlreadyRunning) throw new Win32Exception(error, "Could not start " + name + " (Win32 error " + error + ")");
         }
         WaitForState(service, 4, timeout, name, "start");
     }
@@ -82,7 +82,7 @@ internal static class SessionCoreServiceControl
         if (!ControlService(service.DangerousGetHandle(), ControlStop, out _))
         {
             var error = Marshal.GetLastWin32Error();
-            if (error != 1062) throw new Win32Exception(error, "Could not stop " + name);
+            if (error != 1062) throw new Win32Exception(error, "Could not stop " + name + " (Win32 error " + error + ")");
         }
         WaitForState(service, 1, timeout, name, "stop");
     }
