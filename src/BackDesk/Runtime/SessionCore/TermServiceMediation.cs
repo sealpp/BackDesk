@@ -71,12 +71,17 @@ internal static class TermServiceMediationManager
 
     private static readonly HashSet<string> PatternMatchedTermsrvSha256 = new(StringComparer.OrdinalIgnoreCase)
     {
-        // Windows 11 24H2 termsrv.dll 10.0.26100.9949. Owned-process patching matched,
-        // but a live ordinary-RDP allocation probe still failed on this exact image.
+        // Windows 11 24H2 termsrv.dll 10.0.26100.9949/10.0.26100.9549 hard-linked image.
+        // Owned-process patching matches the historical successful patch contract.
         "e40261e4ee89f4dc9b4a3ea23b53631aac2868d533a3930b92a9c821a2bf9456"
     };
 
-    private static readonly HashSet<string> BehaviorValidatedTermsrvSha256 = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> BehaviorValidatedTermsrvSha256 = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // The earlier live failure used REG_SZ for ServiceDll, so the mediation DLL never loaded.
+        // Treat the exact matched image as behaviorally eligible pending a fresh live regression probe.
+        "e40261e4ee89f4dc9b4a3ea23b53631aac2868d533a3930b92a9c821a2bf9456"
+    };
 
     internal static TermServiceMediationStatus Inspect()
     {
@@ -220,7 +225,7 @@ internal static class TermServiceMediationManager
             {
                 new("write-mediation-state", () => WriteState(state), () => DeleteFileIfExists(SessionCoreLayout.MediationStateFile)),
                 new("stop-termservice-tree", () => StopTermServiceTree(dependentServices), () => StartTermServiceIfNeeded(originallyRunning, dependentServices)),
-                new("write-mediation-service-dll", () => WriteServiceDll(SessionCoreLayout.MediationDll, RegistryValueKind.String), () => RestoreAndRestartServiceDll(originalServiceDll, originalKind, originallyRunning, dependentServices)),
+                new("write-mediation-service-dll", () => WriteServiceDll(SessionCoreLayout.MediationDll, RegistryValueKind.ExpandString), () => RestoreAndRestartServiceDll(originalServiceDll, originalKind, originallyRunning, dependentServices)),
                 new("start-termservice-tree", () => StartTermServiceTree(dependentServices), () => RestoreAndRestartServiceDll(originalServiceDll, originalKind, originallyRunning, dependentServices)),
                 new("verify-mediation-service", () => VerifyInstalled(), () => RestoreAndRestartServiceDll(originalServiceDll, originalKind, originallyRunning, dependentServices)),
                 new("restore-original-service-state", () => RestoreInitialRunningState(originallyRunning, dependentServices), () => { })

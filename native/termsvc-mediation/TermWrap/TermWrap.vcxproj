@@ -61,7 +61,7 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="DllMain.cpp" />
+    <ClCompile Include="BackDeskDllMain.cpp" />
     <ClCompile Include="Patch.cpp" />
   </ItemGroup>
   <ItemGroup>
