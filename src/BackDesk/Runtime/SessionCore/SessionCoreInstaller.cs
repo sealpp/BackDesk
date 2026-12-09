@@ -148,6 +148,7 @@ internal static class SessionCoreInstaller
             {
                 new("stop-service", () => SessionCoreServiceControl.Stop(SessionCoreLayout.ServiceName, TimeSpan.FromSeconds(20)), () => { }),
                 new("delete-service", () => SessionCoreServiceControl.Delete(SessionCoreLayout.ServiceName), () => { }),
+                new("remove-managed-user-startup-blocks", () => SessionCoreManagedUserHardening.RemoveAll(accounts, SessionCoreLayout.MachineStateDirectory), () => { }),
                 new("delete-managed-accounts", () => SessionCoreAccounts.DeleteAll(accounts), () => { }),
                 new("delete-machine-registry", DeleteMachineRegistry, () => { }),
                 new("delete-installation-payload", () => RemoveDirectoryIfOwned(SessionCoreLayout.InstallDirectory), () => { }),

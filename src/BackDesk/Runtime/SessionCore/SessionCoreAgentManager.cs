@@ -193,6 +193,7 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
         internal static async Task<ManagedAgent> StartAsync(string agentId, SessionCoreInstanceConfiguration instance,
             string stateDirectory, string installDirectory, CancellationToken cancel)
         {
+            SessionCoreManagedUserHardening.Apply(instance, stateDirectory);
             var baseline = SessionCoreWindowsSessions.Read();
             var startedFileTime = DateTimeOffset.UtcNow.ToFileTime();
             var viewerPort = ReserveLoopbackPort();

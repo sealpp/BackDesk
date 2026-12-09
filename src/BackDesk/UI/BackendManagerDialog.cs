@@ -23,6 +23,7 @@ internal sealed class BackendManagerDialog : Form
     private readonly ActionButton _useChild;
     private readonly ActionButton _rotateToken;
     private readonly ActionButton _refresh;
+    private readonly ActionButton _startupItems;
     private readonly ActionButton[] _managedButtons;
     private SessionCoreStatus? _coreStatus;
     private bool _busy;
@@ -77,9 +78,10 @@ internal sealed class BackendManagerDialog : Form
         _useChild = CreateButton(AppIcon.Monitor, "切换到 Child", 116, false, async (_, _) => await UseChildAsync());
         _rotateToken = CreateButton(AppIcon.Save, "轮换 Token", 112, false, async (_, _) => await RotateTokenAsync());
         _refresh = CreateButton(AppIcon.Info, "刷新", 82, false, async (_, _) => await RefreshAsync(force: true));
-        foreach (var button in new[] { _enableChild, _quickEnable, _installRepair, _uninstall, _installMediation, _restoreMediation, _useCore, _useChild, _rotateToken, _refresh })
+        _startupItems = CreateButton(AppIcon.Config, "Core 启动项", 124, false, (_, _) => OpenStartupItems());
+        foreach (var button in new[] { _enableChild, _quickEnable, _installRepair, _uninstall, _installMediation, _restoreMediation, _useCore, _useChild, _rotateToken, _refresh, _startupItems })
             actions.Controls.Add(button);
-        _managedButtons = [_enableChild, _quickEnable, _installRepair, _uninstall, _installMediation, _restoreMediation, _useCore, _useChild, _rotateToken, _refresh];
+        _managedButtons = [_enableChild, _quickEnable, _installRepair, _uninstall, _installMediation, _restoreMediation, _useCore, _useChild, _rotateToken, _refresh, _startupItems];
 
         _log = new TextBox
         {
@@ -496,6 +498,12 @@ internal sealed class BackendManagerDialog : Form
 
     private bool Confirm(string title, string text) =>
         MessageBox.Show(this, text, title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+
+    private void OpenStartupItems()
+    {
+        using var dialog = new SessionCoreStartupItemsDialog();
+        dialog.ShowDialog(this);
+    }
 
     private void OpenLogs()
     {

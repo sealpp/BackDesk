@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using BackDesk.Runtime.SessionCore;
 
 namespace BackDesk.Runtime;
 
@@ -80,6 +81,25 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
     }
 
     public Task<DesktopState> ShowAsync(CancellationToken cancel) => StatusAsync(cancel);
+
+    internal async Task<SessionCoreStartupItemsSnapshot> StartupItemsAsync(CancellationToken cancel)
+    {
+        RequireValidConfiguration();
+        using var response = await http.GetAsync("api/startup-items", cancel).ConfigureAwait(false);
+        await EnsureSuccessAsync(response, cancel).ConfigureAwait(false);
+        return await response.Content.ReadFromJsonAsync<SessionCoreStartupItemsSnapshot>(Paths.Json, cancel).ConfigureAwait(false)
+            ?? throw new IOException("SessionCore returned an empty startup item response.");
+    }
+
+    internal async Task<SessionCoreStartupItemsSnapshot> SaveStartupItemsAsync(SessionCoreStartupConfiguration configuration, CancellationToken cancel)
+    {
+        RequireValidConfiguration();
+        using var content = JsonContent.Create(configuration, options: Paths.Json);
+        using var response = await http.PostAsync("api/startup-items", content, cancel).ConfigureAwait(false);
+        await EnsureSuccessAsync(response, cancel).ConfigureAwait(false);
+        return await response.Content.ReadFromJsonAsync<SessionCoreStartupItemsSnapshot>(Paths.Json, cancel).ConfigureAwait(false)
+            ?? throw new IOException("SessionCore returned an empty startup item response.");
+    }
 
     public async Task<DesktopState> StartAsync(CancellationToken cancel)
     {

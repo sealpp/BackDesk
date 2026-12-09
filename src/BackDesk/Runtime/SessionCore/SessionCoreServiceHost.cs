@@ -120,6 +120,24 @@ internal sealed class SessionCoreControlServer : IDisposable
                 return;
             }
 
+            if (path == "api/startup-items")
+            {
+                if (context.Request.HttpMethod == "GET")
+                {
+                    await WriteJsonAsync(context, HttpStatusCode.OK, SessionCoreManagedUserHardening.Inspect(settings.StateDirectory)).ConfigureAwait(false);
+                    return;
+                }
+                if (context.Request.HttpMethod == "POST")
+                {
+                    var configuration = await JsonSerializer.DeserializeAsync<SessionCoreStartupConfiguration>(context.Request.InputStream, Paths.Json, stopped.Token).ConfigureAwait(false)
+                        ?? throw new InvalidDataException("Empty SessionCore startup configuration.");
+                    var instances = SessionCoreHostConfiguration.Load(settings.StateDirectory).Instances;
+                    var snapshot = SessionCoreManagedUserHardening.SaveAndApply(configuration, instances, settings.StateDirectory);
+                    await WriteJsonAsync(context, HttpStatusCode.OK, snapshot).ConfigureAwait(false);
+                    return;
+                }
+            }
+
             var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
             if (segments.Length == 4 && segments[0] == "api" && segments[1] == "agents")
             {
@@ -174,7 +192,7 @@ internal sealed class SessionCoreControlServer : IDisposable
         service = SessionCoreLayout.ServiceName,
         stateDirectory = settings.StateDirectory,
         installDirectory = settings.InstallDirectory,
-        capabilities = new[] { "service-control-plane", "token-authentication", "token-rotation", "managed-lifecycle", "ordinary-rdp-session", "embedded-viewer-input" },
+        capabilities = new[] { "service-control-plane", "token-authentication", "token-rotation", "managed-lifecycle", "ordinary-rdp-session", "embedded-viewer-input", "managed-startup-items" },
         pendingCapabilities = Array.Empty<string>(),
         agents = agents.Read()
     };

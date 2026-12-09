@@ -8,6 +8,7 @@ using BackDesk;
 using BackDesk.Interop;
 using BackDesk.Mcp;
 using BackDesk.Runtime;
+using BackDesk.Runtime.SessionCore;
 using BackDesk.UI;
 using System.Windows.Forms;
 
@@ -69,7 +70,9 @@ var checks = new (string Name, Func<Task> Run)[]
     ("Duo diagnostics probe reports an authenticated control plane", DuoClientChecks.DiagnosticsProbe),
     ("shared main core agent reattaches without implicit stop", DuoClientChecks.SharedMainAgentReattachesWithoutImplicitStop),
     ("core input lease is exclusive and reusable after release", CoreInputLeaseExclusive),
-    ("core viewer key is not serialized into desktop state", CoreViewerKeyIsNotSerialized)
+    ("core viewer key is not serialized into desktop state", CoreViewerKeyIsNotSerialized),
+    ("core startup task command parser handles quoted and spaced executables", CoreStartupTaskCommandParser),
+    ("core startup configuration normalizes allowed target ids", CoreStartupConfigurationNormalization)
 };
 foreach (var (name, run) in checks) { await run(); Console.WriteLine("PASS " + name); }
 Console.WriteLine($"{checks.Length} checks passed. No desktop was created and no input was injected. Credential tests use an isolated synthetic entry.");
@@ -97,6 +100,35 @@ static Task CoreViewerKeyIsNotSerialized()
     Require(json.Contains("coreViewerPort", StringComparison.Ordinal), "The non-secret Core viewer port was not serialized.");
     Require(!json.Contains("sensitive-viewer-key", StringComparison.Ordinal) && !json.Contains("coreViewerKey", StringComparison.Ordinal),
         "The Core viewer key leaked into serialized desktop state.");
+    return Task.CompletedTask;
+}
+
+
+static Task CoreStartupTaskCommandParser()
+{
+    var root = Path.Combine(Path.GetTempPath(), "BackDeskStartupParser" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(root);
+    try
+    {
+        var spaced = Path.Combine(root, "tool with spaces.exe");
+        File.WriteAllText(spaced, "");
+        Require(SessionCoreManagedUserHardening.ExecutableFromCommand("\"" + spaced + "\" /flag") == spaced, "quoted task executable was not parsed");
+        Require(SessionCoreManagedUserHardening.ExecutableFromCommand(spaced + " /flag") == spaced, "unquoted spaced task executable was not parsed");
+        Require(SessionCoreManagedUserHardening.ExecutableFromCommand("missing-" + Guid.NewGuid().ToString("N") + ".exe /flag") is null, "missing task executable was accepted");
+        return Task.CompletedTask;
+    }
+    finally { Directory.Delete(root, recursive: true); }
+}
+
+
+static Task CoreStartupConfigurationNormalization()
+{
+    var value = new SessionCoreStartupConfiguration
+    {
+        AllowedStartupItems = [" target-a ", "target-a", "", "target-b"]
+    }.Normalize();
+    Require(value.SuppressRunStartupEntries && value.SuppressRunOnceStartupEntries, "startup suppression defaults changed");
+    Require(value.AllowedStartupItems.SequenceEqual(new[] { "target-a", "target-b" }), "allowed startup items were not normalized");
     return Task.CompletedTask;
 }
 

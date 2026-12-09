@@ -4,6 +4,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Win32;
 
 namespace BackDesk.Runtime.SessionCore;
 
@@ -27,6 +28,7 @@ internal static class SessionCoreAgentProxy
 
         using var identity = WindowsIdentity.GetCurrent();
         var user = identity.User ?? throw new InvalidOperationException("The proxy has no user SID.");
+        ConfigureManagedUserPrivacy();
         await using var driver = StdioJsonRpcProcess.Start(cuaExecutable, args.Skip(5).ToArray(), generation);
         using var pipe = SessionCoreIpc.CreateServerPipe(pipeName, user);
         await pipe.WaitForConnectionAsync().ConfigureAwait(false);
@@ -39,6 +41,40 @@ internal static class SessionCoreAgentProxy
             await SessionCoreIpc.WriteFrameAsync(pipe, response, default).ConfigureAwait(false);
         }
         return 0;
+    }
+
+
+    private static void ConfigureManagedUserPrivacy()
+    {
+        try
+        {
+            SetDword(@"Software\Policies\Microsoft\Windows\OOBE", "DisablePrivacyExperience", 1);
+            SetString(@"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location", "Value", "Deny");
+            SetDword(@"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 0);
+            SetDword(@"Software\Microsoft\Windows\CurrentVersion\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled", 0);
+            SetDword(@"Software\Microsoft\Input\TIPC", "Enabled", 0);
+            SetDword(@"Software\Microsoft\InputPersonalization", "RestrictImplicitInkCollection", 1);
+            SetDword(@"Software\Microsoft\InputPersonalization", "RestrictImplicitTextCollection", 1);
+            SetDword(@"Software\Microsoft\InputPersonalization\TrainedDataStore", "HarvestContacts", 0);
+            SetDword(@"Software\Microsoft\Personalization\Settings", "AcceptedPrivacyPolicy", 0);
+            SetDword(@"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", "HasAccepted", 0);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            Console.Error.WriteLine("SessionCore managed-user privacy configuration failed: " + error.GetType().Name);
+        }
+    }
+
+    private static void SetDword(string path, string name, int value)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(path, writable: true);
+        key.SetValue(name, value, RegistryValueKind.DWord);
+    }
+
+    private static void SetString(string path, string name, string value)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(path, writable: true);
+        key.SetValue(name, value, RegistryValueKind.String);
     }
 
     private sealed class StdioJsonRpcProcess : IAsyncDisposable
