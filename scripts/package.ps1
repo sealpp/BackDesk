@@ -1,7 +1,8 @@
 param(
     [string]$OutputDirectory,
     [string]$ProxyUrl,
-    [switch]$SkipChecks
+    [switch]$SkipChecks,
+    [switch]$CreateZip
 )
 $ErrorActionPreference = 'Stop'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
@@ -119,9 +120,13 @@ if (-not $SkipChecks) {
     & $Dotnet run --project (Join-Path $RepoRoot 'tests\BackDesk.Checks') --configuration Release --no-build -- --executable (Join-Path $Stage 'BackDesk.exe')
     if ($LASTEXITCODE -ne 0) { throw 'Packaged MCP cold-start checks failed.' }
 }
-$Zip = Join-Path $Artifacts "BackDesk-$Version-win-x64.zip"
-Compress-Archive -LiteralPath $Stage -DestinationPath $Zip -Force
-$Hash = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
-"$Hash  $([IO.Path]::GetFileName($Zip))" | Set-Content -LiteralPath "$Zip.sha256" -Encoding ASCII
+if ($CreateZip) {
+    $Zip = Join-Path $Artifacts "BackDesk-$Version-win-x64.zip"
+    Compress-Archive -LiteralPath $Stage -DestinationPath $Zip -Force
+    $Hash = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$Hash  $([IO.Path]::GetFileName($Zip))" | Set-Content -LiteralPath "$Zip.sha256" -Encoding ASCII
+    Write-Output "Archive: $Zip"
+} else {
+    Write-Output "Archive: skipped (pass -CreateZip to create a release zip)"
+}
 Write-Output "Executable: $(Join-Path $Stage 'BackDesk.exe')"
-Write-Output "Archive: $Zip"
