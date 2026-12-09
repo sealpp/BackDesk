@@ -8,7 +8,7 @@ internal static class CoreCommand
     internal static async Task<int> RunAsync(string[] arguments, TextWriter stdout, CancellationToken cancel)
     {
         if (arguments.Length == 0)
-            throw new ArgumentException("Core expects: status | install | uninstall | rotate-token | manage-elevated install|uninstall --result <file>");
+            throw new ArgumentException("Core expects: status | install | uninstall | rotate-token | mediation status|precheck|install|restore | manage-elevated install|uninstall|mediation-install|mediation-restore --result <file>");
         var operation = arguments[0];
 
         if (operation == "status")
@@ -17,6 +17,34 @@ internal static class CoreCommand
             var status = await SessionCoreStatusInspector.InspectAsync(cancel).ConfigureAwait(false);
             await stdout.WriteLineAsync(JsonSerializer.Serialize(status, Paths.Json)).ConfigureAwait(false);
             return status.ServiceState == SessionCoreServiceState.Running || !status.Installed ? 0 : 1;
+        }
+
+        if (operation == "mediation")
+        {
+            if (arguments.Length < 2) throw new ArgumentException("core mediation requires status, precheck, install, or restore.");
+            var mediationOperation = arguments[1];
+            if (mediationOperation == "status")
+            {
+                RejectExtra(arguments, 2);
+                var status = TermServiceMediationManager.Inspect();
+                await stdout.WriteLineAsync(JsonSerializer.Serialize(status, Paths.Json)).ConfigureAwait(false);
+                return 0;
+            }
+            if (mediationOperation == "precheck")
+            {
+                RejectExtra(arguments, 2);
+                var precheck = TermServiceMediationManager.Evaluate();
+                await stdout.WriteLineAsync(JsonSerializer.Serialize(precheck, Paths.Json)).ConfigureAwait(false);
+                return 0;
+            }
+            if (mediationOperation is "install" or "restore")
+            {
+                RejectExtra(arguments, 2);
+                var json = await SessionCoreElevation.RunElevatedAsync("mediation-" + mediationOperation, cancel).ConfigureAwait(false);
+                await stdout.WriteLineAsync(json).ConfigureAwait(false);
+                return JsonDocument.Parse(json).RootElement.GetProperty("succeeded").GetBoolean() ? 0 : 1;
+            }
+            throw new ArgumentException("Unknown core mediation operation: " + mediationOperation);
         }
 
         if (operation is "install" or "uninstall")

@@ -1,0 +1,4 @@
+LIBRARY   backdesk-termsvc-mediation
+EXPORTS
+   ServiceMain
+   SvchostPushServiceGlobals

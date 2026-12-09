@@ -180,7 +180,21 @@ SessionCore 生命周期入口已接入 CLI：
 
 安装成功后 BackDesk 会记录控制面 endpoint 和用户侧 token 文件，并自动切换到 `core`；卸载成功后自动切回 `child`。安装完成后的普通启动和使用不需要管理员权限；只有安装、卸载以及后续系统配置修复/还原类管理操作需要按需提权。
 
-当前只完成第一生命周期切片：SYSTEM 服务、认证控制面、token 轮换、状态查看、安装/卸载和事务化回滚。ordinary-RDP 会话插件与 TermService shim 仍未完成，因此 `core` 后端暂时不能实际启动可用桌面；不要把这些未完成能力当作发布承诺。
+TermService mediation 是独立、显式的侵入式系统配置步骤，不会在 `core install` 中自动启用：
+
+```powershell
+# 只读查看 termsrv.dll 版本/hash、当前 ServiceDll 来源和 mediation payload 状态
+.\BackDesk.exe core mediation status | Out-Host
+
+# 只读预检；不请求管理员权限，不停止服务，不修改注册表
+.\BackDesk.exe core mediation precheck | Out-Host
+
+# 明确授权后才执行；会停止并重启 TermService，可能断开活动 RDP 会话
+.\BackDesk.exe core mediation install | Out-Host
+.\BackDesk.exe core mediation restore | Out-Host
+```
+
+mediation 只在精确匹配的 `termsrv.dll` 版本/hash 上启用；如果 `ServiceDll` 已经是未知第三方值，BackDesk 会拒绝覆盖。安装前会记录原始注册表值，失败时按事务回滚；`core uninstall` 在删除 payload 前也会先恢复原始 `termsrv.dll` 入口，避免留下悬空路径。当前 mediation DLL 已通过不触碰系统服务的 owned-process 补丁匹配验证，但还没有完成真实 TermService 替换后的端到端 ordinary-RDP 验收。因此 `core` 后端仍不能声明为可用的普通桌面后端，不要把这个实验性边界当作发布承诺。
 
 ## 登录与排障
 

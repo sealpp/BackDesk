@@ -1,0 +1,45 @@
+{
+  "termWrap": {
+    "repository": "https://github.com/llccd/TermWrap",
+    "commit": "34029fcd46de1db06b7f0815b99a765e4c7ca471",
+    "tag": "v0.7",
+    "license": "MIT",
+    "vendoredFiles": [
+      "TermWrap/DllMain.cpp",
+      "TermWrap/Patch.cpp",
+      "TermWrap/Utils.cpp",
+      "TermWrap/Export.def",
+      "TermWrap/msvcrt.def",
+      "TermWrap/version.rc"
+    ],
+    "localChanges": [
+      "Replaced the upstream multi-platform project with an x64-only MSBuild project for BackDesk.",
+      "Added ZYDIS_STATIC_BUILD and ZYCORE_STATIC_BUILD to the mediation compile definitions.",
+      "Renamed the output artifact to backdesk-termsvc-mediation.dll and updated DLL version metadata.",
+      "Pinned FILE_VERSION_STR to the upstream commit instead of deriving it from the BackDesk repository."
+    ]
+  },
+  "zydis": {
+    "repository": "https://github.com/zyantific/zydis",
+    "commit": "938b5158fd7db5043f88285b23470c8b3b02108a",
+    "license": "MIT",
+    "vendoredFiles": [
+      "zydis/include/**",
+      "zydis/src/**",
+      "zydis/resources/VersionInfo.rc"
+    ],
+    "localChanges": [
+      "Replaced the upstream multi-configuration project with an x64-only static-library project for BackDesk.",
+      "Disabled the compiler security cookie in this specific static-library build because the mediation DLL deliberately links without the normal CRT startup library."
+    ]
+  },
+  "zycore": {
+    "repository": "https://github.com/zyantific/zycore-c",
+    "commit": "75a36c45ae1ad382b0f4e0ede0af84c11ee69928",
+    "license": "MIT",
+    "vendoredFiles": [
+      "zydis/dependencies/zycore/include/**"
+    ],
+    "localChanges": []
+  }
+}

@@ -134,6 +134,14 @@ internal static class SessionCoreInstaller
         var rolledBack = new List<string>();
         try
         {
+            if (TermServiceMediationManager.Inspect().ServiceDllIsBackDesk)
+            {
+                var mediationRestore = TermServiceMediationManager.Restore();
+                if (!mediationRestore.Succeeded)
+                    throw new InvalidOperationException("TermService mediation must be restored before the SessionCore payload can be removed: " + mediationRestore.Error);
+                completed.Add("restore-termservice-mediation");
+            }
+
             var accounts = ReadManagedAccounts();
             var steps = new List<SessionCoreTransactionStep>
             {

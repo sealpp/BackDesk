@@ -16,6 +16,8 @@ internal static class SessionCoreLayout
     internal static string MetadataFile => Path.Combine(MachineStateDirectory, "installation.json");
     internal static string ServiceSettingsFile => Path.Combine(MachineStateDirectory, "service-settings.json");
     internal static string TransactionJournalFile => Path.Combine(MachineStateDirectory, "system-transaction.json");
+    internal static string MediationStateFile => Path.Combine(MachineStateDirectory, "termservice-mediation.json");
+    internal static string MediationDll => Path.Combine(InstallDirectory, "backdesk-termsvc-mediation.dll");
     internal static string UserTokenFile => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BackDesk", "session-core-token");
     internal static string UserTokenOwnerSid => WindowsIdentity.GetCurrent().User?.Value ?? string.Empty;
     internal static Uri ControlUri { get; } = new($"http://127.0.0.1:{DefaultControlPort}/");
@@ -80,4 +82,5 @@ internal sealed record SessionCoreStatus
     public bool RequiresAdministratorForNormalUse { get; init; }
     public string[] Capabilities { get; init; } = [];
     public string[] PendingCapabilities { get; init; } = [];
+    public TermServiceMediationStatus? TermServiceMediation { get; init; }
 }

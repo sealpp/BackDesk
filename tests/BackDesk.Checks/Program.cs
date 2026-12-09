@@ -58,6 +58,8 @@ var checks = new (string Name, Func<Task> Run)[]
     ("backend selection persists child and Duo switching with environment overrides", DuoClientChecks.BackendSelectionPersistence),
     ("SessionCore token generation and hashing reject malformed secrets", CoreCommandChecks.TokenFormatAndHash),
     ("legacy bundle and upgrade arguments are rejected before host mutation", CoreCommandChecks.LegacyBundleAndUpgradeArgumentsAreRejectedBeforeHostMutation),
+    ("core mediation malformed arguments are rejected before elevation", CoreCommandChecks.MediationArgumentsAreRejectedBeforeElevation),
+    ("core mediation precheck preserves hard prerequisite invariants", CoreCommandChecks.MediationPrecheckInvariants),
     ("core rotate-token uses the control plane without token output", CoreCommandChecks.RotateTokenUsesControlPlaneWithoutTokenOutput),
     ("Duo diagnostics distinguish disabled, invalid, missing and unreachable configuration", DuoClientChecks.DiagnosticsConfiguration),
     ("Duo diagnostics probe reports an authenticated control plane", DuoClientChecks.DiagnosticsProbe)

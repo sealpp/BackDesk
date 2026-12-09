@@ -11,3 +11,9 @@ under MIT. See third-party/Cua-MIT.txt and the bundled component notices.
 Interface icons are from Lucide 0.468.0, Copyright Lucide Contributors,
 including Feather-derived portions Copyright Cole Bemis, under ISC and MIT.
 See third-party/Lucide-LICENSE.txt and third-party/Feather-MIT.txt.
+
+The experimental TermService mediation plugin is based on TermWrap,
+Copyright (c) 2022 llccd and the other contributors, under MIT. It uses the
+Zydis disassembler library and Zycore headers, Copyright (c) Florian Bernd
+and Joel Höner, under MIT. See third-party/TermWrap-MIT.txt,
+third-party/Zydis-MIT.txt, and third-party/Zycore-MIT.txt.

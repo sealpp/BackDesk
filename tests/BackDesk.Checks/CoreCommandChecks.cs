@@ -43,6 +43,37 @@ internal static class CoreCommandChecks
         }
     }
 
+    internal static async Task MediationArgumentsAreRejectedBeforeElevation()
+    {
+        foreach (var arguments in new[]
+        {
+            new[] { "mediation" },
+            new[] { "mediation", "unknown" },
+            new[] { "mediation", "status", "extra" },
+            new[] { "mediation", "precheck", "extra" },
+            new[] { "mediation", "install", "extra" },
+            new[] { "mediation", "restore", "extra" }
+        })
+        {
+            var rejected = false;
+            try { await CoreCommand.RunAsync(arguments, new StringWriter(), CancellationToken.None); }
+            catch (ArgumentException) { rejected = true; }
+            Require(rejected, "A malformed core mediation command was accepted before the elevation boundary.");
+        }
+    }
+
+    internal static Task MediationPrecheckInvariants()
+    {
+        var status = TermServiceMediationManager.Inspect();
+        var precheck = TermServiceMediationManager.Evaluate();
+        Require(precheck.Mediation.TermsrvPath == status.TermsrvPath, "Mediation precheck did not preserve the inspected termsrv path.");
+        if (!status.TermsrvSupported || !status.PayloadPresent || !status.ServiceDllIsStock)
+            Require(!precheck.CanInstall, "Mediation precheck allowed installation despite a failed hard prerequisite.");
+        if (!status.ServiceDllIsStock && !status.ServiceDllIsBackDesk)
+            Require(!precheck.CanRestore, "Mediation precheck allowed replacement of an unknown third-party ServiceDll value.");
+        return Task.CompletedTask;
+    }
+
     internal static async Task RotateTokenUsesControlPlaneWithoutTokenOutput()
     {
         var tokenFile = Path.Combine(Path.GetTempPath(), "backdesk-session-core-token-" + Guid.NewGuid().ToString("N"));

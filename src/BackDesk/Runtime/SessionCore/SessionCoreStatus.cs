@@ -60,6 +60,12 @@ internal static class SessionCoreStatusInspector
             }
         }
 
+        var mediation = TermServiceMediationManager.Inspect();
+        var capabilities = new List<string> { "service-control-plane", "token-authentication", "managed-lifecycle" };
+        var pendingCapabilities = new List<string> { "ordinary-rdp-session-plugin" };
+        if (mediation.Installed) capabilities.Add("termservice-mediation");
+        else pendingCapabilities.Add("termservice-mediation");
+
         return new SessionCoreStatus
         {
             Installed = installed,
@@ -76,8 +82,9 @@ internal static class SessionCoreStatusInspector
             ControlError = controlError,
             RequiresAdministratorForManagement = true,
             RequiresAdministratorForNormalUse = false,
-            Capabilities = ["service-control-plane", "token-authentication", "managed-lifecycle"],
-            PendingCapabilities = ["ordinary-rdp-session-plugin", "termservice-shim-plugin"]
+            Capabilities = [.. capabilities],
+            PendingCapabilities = [.. pendingCapabilities],
+            TermServiceMediation = mediation
         };
     }
 }
@@ -86,7 +93,7 @@ internal static class SessionCoreElevation
 {
     internal static async Task<string> RunElevatedAsync(string operation, CancellationToken cancel)
     {
-        if (operation is not ("install" or "uninstall")) throw new ArgumentException("Unsupported elevated SessionCore operation: " + operation);
+        if (operation is not ("install" or "uninstall" or "mediation-install" or "mediation-restore")) throw new ArgumentException("Unsupported elevated SessionCore operation: " + operation);
         if (SessionCoreInstaller.IsAdministrator) return await RunElevatedChildAsync(operation, null, cancel).ConfigureAwait(false);
 
         var resultFile = Path.Combine(Path.GetTempPath(), "backdesk-session-core-" + Guid.NewGuid().ToString("N") + ".json");
@@ -117,10 +124,12 @@ internal static class SessionCoreElevation
 
     internal static async Task<string> RunElevatedChildAsync(string operation, string? resultFile, CancellationToken cancel)
     {
-        var result = operation switch
+        object result = operation switch
         {
             "install" => SessionCoreInstaller.Install(),
             "uninstall" => SessionCoreInstaller.Uninstall(),
+            "mediation-install" => TermServiceMediationManager.Install(),
+            "mediation-restore" => TermServiceMediationManager.Restore(),
             _ => throw new ArgumentException("Unsupported elevated SessionCore operation: " + operation)
         };
         var json = JsonSerializer.Serialize(result, Paths.Json);

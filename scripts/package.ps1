@@ -8,11 +8,26 @@ $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $RepoRoot = Split-Path $PSScriptRoot -Parent
-$LocalSdk = Join-Path $RepoRoot '.local\dotnet\dotnet.exe'
-$Dotnet = if (Test-Path -LiteralPath $LocalSdk) { $LocalSdk } else { (Get-Command dotnet -ErrorAction Stop).Source }
 $Lock = Get-Content -LiteralPath (Join-Path $RepoRoot 'components\cua-driver.lock.json') -Raw | ConvertFrom-Json
 [xml]$Project = Get-Content -LiteralPath (Join-Path $RepoRoot 'src\BackDesk\BackDesk.csproj') -Raw
 $Version = $Project.Project.PropertyGroup.Version
+$TargetFramework = [string]$Project.Project.PropertyGroup.TargetFramework
+$RequiredSdkMajor = 0
+if ($TargetFramework -match '^net(\d+)') { $RequiredSdkMajor = [int]$Matches[1] }
+$DotnetCandidates = @()
+$LocalSdk = Join-Path $RepoRoot '.local\dotnet\dotnet.exe'
+if (Test-Path -LiteralPath $LocalSdk) { $DotnetCandidates += $LocalSdk }
+$DotnetCandidates += (Get-Command dotnet -ErrorAction Stop).Source
+$Dotnet = $null
+foreach ($Candidate in ($DotnetCandidates | Select-Object -Unique)) {
+    $SdkVersions = @(& $Candidate --list-sdks 2>$null | ForEach-Object { ([string]$_).Split(' ')[0] } | Where-Object { $_ })
+    if ($RequiredSdkMajor -eq 0 -or @($SdkVersions | Where-Object { ([int]([version]$_).Major) -ge $RequiredSdkMajor }).Count -gt 0) {
+        $Dotnet = $Candidate
+        break
+    }
+}
+if (-not $Dotnet) { throw "No dotnet SDK supporting $TargetFramework was found." }
+Write-Output "dotnet SDK host: $Dotnet"
 $Artifacts = Join-Path $RepoRoot 'artifacts'
 New-Item -ItemType Directory -Force -Path $Artifacts | Out-Null
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $Artifacts "BackDesk-$Version-win-x64" }
@@ -40,6 +55,11 @@ try {
     }
     & $Dotnet publish src/BackDesk/BackDesk.csproj --configuration Release --runtime win-x64 --self-contained true --output $Stage --nologo -v:minimal
     if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
+    & (Join-Path $RepoRoot 'native\termsvc-mediation\build.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'TermService mediation build failed.' }
+    $MediationDll = Join-Path $RepoRoot 'native\termsvc-mediation\.build\backdesk-termsvc-mediation.dll'
+    if (-not (Test-Path -LiteralPath $MediationDll)) { throw 'TermService mediation DLL was not produced.' }
+    Copy-Item -LiteralPath $MediationDll -Destination (Join-Path $Stage 'backdesk-termsvc-mediation.dll')
 } finally { Pop-Location }
 
 $Extract = Join-Path $Cache ('cua-extract-' + [Guid]::NewGuid().ToString('N'))
@@ -74,7 +94,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $Stage 'components') | Out-
 Copy-Item -LiteralPath (Join-Path $RepoRoot 'components\cua-driver.lock.json') -Destination (Join-Path $Stage 'components\cua-driver.lock.json')
 @{
     backdesk = $Version
-    runtime = 'win-x64 self-contained .NET 10'
+    runtime = 'win-x64 self-contained .NET 11'
     includedFrameworks = $Runtime.runtimeOptions.includedFrameworks
     cuaDriver = $Lock.version
     source = 'https://github.com/sealpp/BackDesk'
