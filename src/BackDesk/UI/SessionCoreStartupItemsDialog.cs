@@ -16,7 +16,7 @@ internal sealed class SessionCoreStartupItemsDialog : Form
 
     internal SessionCoreStartupItemsDialog()
     {
-        Theme.Style(this, "Core 会话启动项", new Size(980, 640));
+        Theme.Style(this, "Core 启动项", new Size(980, 640));
         MinimumSize = new Size(820, 540);
 
         var root = new TableLayoutPanel
@@ -33,7 +33,7 @@ internal sealed class SessionCoreStartupItemsDialog : Form
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
 
-        var explanation = Theme.Label("这些项目是在任意用户登录时可能启动的第三方目标。勾选表示允许它在 Core 会话中运行；未勾选表示只对 BdCoreA/BdCoreB 阻止执行，因此也不会随 Core 登录启动。Run/RunOnce 总开关优先：需要允许某个 Run 项时，还要关闭对应总开关。主用户不受影响。", 9f, Theme.Muted);
+        var explanation = Theme.Label("选择允许在 Core 桌面中运行的启动项。未勾选的项目会在 Core 中被阻止运行；这些设置不会影响主用户。Run/RunOnce 总开关优先，允许单个 Run 项前需要关闭对应总开关。", 9f, Theme.Muted);
         explanation.MaximumSize = new Size(900, 0);
 
         var policyPanel = new FlowLayoutPanel
@@ -47,14 +47,14 @@ internal sealed class SessionCoreStartupItemsDialog : Form
         };
         _suppressRun = new CheckBox
         {
-            Text = "抑制 Windows Run 登录启动项（推荐）",
+            Text = "禁用 Windows Run 启动项（推荐）",
             AutoSize = true,
             ForeColor = Theme.Text,
             Margin = new Padding(0, 4, 24, 4)
         };
         _suppressRunOnce = new CheckBox
         {
-            Text = "抑制 Windows RunOnce 登录启动项（推荐）",
+            Text = "禁用 Windows RunOnce 启动项（推荐）",
             AutoSize = true,
             ForeColor = Theme.Text,
             Margin = new Padding(0, 4, 0, 4)
@@ -91,9 +91,12 @@ internal sealed class SessionCoreStartupItemsDialog : Form
             Padding = new Padding(0, 8, 0, 0),
             Margin = Padding.Empty
         };
-        var close = new ActionButton(AppIcon.Close, "关闭", (_, _) => Close());
+        var close = new ActionButton(AppIcon.Close, "", (_, _) => Close()) { AccessibleName = "关闭" };
         _save = new ActionButton(AppIcon.Save, "保存", async (_, _) => await SaveAsync(), primary: true);
-        _refresh = new ActionButton(AppIcon.Info, "刷新", async (_, _) => await RefreshAsync());
+        _refresh = new ActionButton(AppIcon.Refresh, "", async (_, _) => await RefreshAsync()) { AccessibleName = "刷新" };
+        var tips = new ToolTip();
+        tips.SetToolTip(close, "关闭");
+        tips.SetToolTip(_refresh, "刷新");
         buttons.Controls.Add(close);
         buttons.Controls.Add(_save);
         buttons.Controls.Add(_refresh);
@@ -118,7 +121,7 @@ internal sealed class SessionCoreStartupItemsDialog : Form
                 ?? throw new InvalidOperationException("当前后端不是 Core。");
             var snapshot = await client.StartupItemsAsync(CancellationToken.None);
             LoadSnapshot(snapshot);
-            SetBusy(false, snapshot.Items.Length == 0 ? "没有检测到可配置的第三方登录启动项。" : "已加载 " + snapshot.Items.Length + " 个启动项目标" + (snapshot.Items.Any(item => item.BlockError is not null) ? "，其中 " + snapshot.Items.Count(item => item.BlockError is not null) + " 个受系统或安全软件保护而无法阻断" : "") + "。勾选表示允许，未勾选表示阻止。");
+            SetBusy(false, snapshot.Items.Length == 0 ? "没有检测到可配置的启动项。" : "已加载 " + snapshot.Items.Length + " 个启动项" + (snapshot.Items.Any(item => item.BlockError is not null) ? "，其中 " + snapshot.Items.Count(item => item.BlockError is not null) + " 个项目无法管理" : "") + "。勾选表示允许。");
         }
         catch (Exception error)
         {
@@ -129,7 +132,7 @@ internal sealed class SessionCoreStartupItemsDialog : Form
     private async Task SaveAsync()
     {
         if (_busy || _snapshot is null) return;
-        SetBusy(true, "正在保存并更新受管账号 ACL…");
+        SetBusy(true, "正在保存…");
         try
         {
             var allowed = _items.Items.Cast<ListViewItem>()
@@ -146,7 +149,7 @@ internal sealed class SessionCoreStartupItemsDialog : Form
                 ?? throw new InvalidOperationException("当前后端不是 Core。");
             var snapshot = await client.SaveStartupItemsAsync(configuration, CancellationToken.None);
             LoadSnapshot(snapshot);
-            SetBusy(false, "已保存。ACL 已更新；已在运行的程序不会被强制退出，新的 Core 登录会按当前配置启动。");
+            SetBusy(false, "已保存。正在运行的程序不会关闭；新的 Core 登录会使用此配置。");
         }
         catch (Exception error)
         {
@@ -174,8 +177,8 @@ internal sealed class SessionCoreStartupItemsDialog : Form
                 row.SubItems.Add(SourceName(item.Source));
                 row.SubItems.Add(item.TargetPath);
                 row.SubItems.Add(item.Location);
-                row.SubItems.Add(item.BlockError is not null ? "无法阻断" : item.Allowed ? "允许" : "阻止");
-                if (item.BlockError is not null) row.ToolTipText += "\n" + item.BlockError;
+                row.SubItems.Add(item.BlockError is not null ? "无法管理" : item.Allowed ? "允许" : "阻止");
+                if (item.BlockError is not null) row.ToolTipText += "\nBackDesk 无法管理此项目。";
                 _items.Items.Add(row);
             }
         }

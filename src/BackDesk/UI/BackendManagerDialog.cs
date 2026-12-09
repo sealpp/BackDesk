@@ -53,7 +53,7 @@ internal sealed class BackendManagerDialog : Form
         cards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33));
         var backendCard = CreateCard("当前后端", out _backendValue, out _backendDetail);
         var coreCard = CreateCard("SessionCore 服务", out _coreValue, out _coreDetail);
-        var mediationCard = CreateCard("ordinary-RDP mediation", out _mediationValue, out _mediationDetail);
+        var mediationCard = CreateCard("Core 系统支持", out _mediationValue, out _mediationDetail);
         cards.Controls.Add(backendCard, 0, 0);
         cards.Controls.Add(coreCard, 1, 0);
         cards.Controls.Add(mediationCard, 2, 0);
@@ -67,18 +67,18 @@ internal sealed class BackendManagerDialog : Form
             Padding = new Padding(0, 10, 0, 8),
             Margin = Padding.Empty
         };
-        _enableChild = CreateButton(AppIcon.Monitor, "启用子桌面", 118, false, async (_, _) => await EnableChildSessionsAsync());
-        _quickEnable = CreateButton(AppIcon.Play, "启用 Core 后端", 150, true, async (_, _) => await QuickEnableCoreAsync());
-        _installRepair = CreateButton(AppIcon.Save, "安装 SessionCore", 148, false, async (_, _) => await InstallOrRepairAsync());
-        _uninstall = CreateButton(AppIcon.Delete, "卸载 SessionCore", 140, false, async (_, _) => await UninstallAsync());
+        _enableChild = CreateButton(AppIcon.None, "启用子桌面", 118, false, async (_, _) => await EnableChildSessionsAsync());
+        _quickEnable = CreateButton(AppIcon.None, "启用 Core 后端", 150, true, async (_, _) => await QuickEnableCoreAsync());
+        _installRepair = CreateButton(AppIcon.None, "安装 SessionCore", 148, false, async (_, _) => await InstallOrRepairAsync());
+        _uninstall = CreateButton(AppIcon.None, "卸载 SessionCore", 140, false, async (_, _) => await UninstallAsync());
         _uninstall.Destructive = true;
-        _installMediation = CreateButton(AppIcon.Settings, "启用 mediation", 136, false, async (_, _) => await InstallMediationAsync());
-        _restoreMediation = CreateButton(AppIcon.Restore, "恢复 mediation", 136, false, async (_, _) => await RestoreMediationAsync());
-        _useCore = CreateButton(AppIcon.Config, "切换到 Core", 116, false, async (_, _) => await UseCoreAsync());
-        _useChild = CreateButton(AppIcon.Monitor, "切换到 Child", 116, false, async (_, _) => await UseChildAsync());
-        _rotateToken = CreateButton(AppIcon.Save, "轮换 Token", 112, false, async (_, _) => await RotateTokenAsync());
-        _refresh = CreateButton(AppIcon.Info, "刷新", 82, false, async (_, _) => await RefreshAsync(force: true));
-        _startupItems = CreateButton(AppIcon.Config, "Core 启动项", 124, false, (_, _) => OpenStartupItems());
+        _installMediation = CreateButton(AppIcon.None, "启用系统支持", 136, false, async (_, _) => await InstallMediationAsync());
+        _restoreMediation = CreateButton(AppIcon.None, "还原系统支持", 136, false, async (_, _) => await RestoreMediationAsync());
+        _useCore = CreateButton(AppIcon.None, "切换到 Core", 116, false, async (_, _) => await UseCoreAsync());
+        _useChild = CreateButton(AppIcon.None, "切换到 Child", 116, false, async (_, _) => await UseChildAsync());
+        _rotateToken = CreateButton(AppIcon.None, "重置连接密钥", 112, false, async (_, _) => await RotateTokenAsync());
+        _refresh = CreateButton(AppIcon.Refresh, "", 32, false, async (_, _) => await RefreshAsync(force: true));
+        _startupItems = CreateButton(AppIcon.None, "Core 启动项", 124, false, (_, _) => OpenStartupItems());
         foreach (var button in new[] { _enableChild, _quickEnable, _installRepair, _uninstall, _installMediation, _restoreMediation, _useCore, _useChild, _rotateToken, _refresh, _startupItems })
             actions.Controls.Add(button);
         _managedButtons = [_enableChild, _quickEnable, _installRepair, _uninstall, _installMediation, _restoreMediation, _useCore, _useChild, _rotateToken, _refresh, _startupItems];
@@ -103,8 +103,15 @@ internal sealed class BackendManagerDialog : Form
             Padding = new Padding(0, 8, 0, 0),
             Margin = Padding.Empty
         };
-        var close = CreateButton(AppIcon.Close, "关闭", 82, false, (_, _) => Close());
-        var logs = CreateButton(AppIcon.Folder, "日志", 82, false, (_, _) => OpenLogs());
+        var close = CreateButton(AppIcon.Close, "", 32, false, (_, _) => Close());
+        var logs = CreateButton(AppIcon.Folder, "", 32, false, (_, _) => OpenLogs());
+        _refresh.AccessibleName = "刷新";
+        close.AccessibleName = "关闭";
+        logs.AccessibleName = "打开日志目录";
+        var tips = new ToolTip();
+        tips.SetToolTip(_refresh, "刷新");
+        tips.SetToolTip(close, "关闭");
+        tips.SetToolTip(logs, "打开日志目录");
         footer.Controls.Add(close);
         footer.Controls.Add(logs);
 
@@ -114,7 +121,7 @@ internal sealed class BackendManagerDialog : Form
         root.Controls.Add(footer, 0, 3);
         Controls.Add(root);
 
-        AppendLog("管理面板已打开。状态检查是只读的；安装、卸载和 mediation 操作会在 Windows 中请求管理员权限。");
+        AppendLog("管理面板已打开。状态检查不会修改系统；安装、卸载和系统支持操作需要管理员权限。");
         if (refresh) _ = RefreshAsync(force: true);
     }
 
@@ -142,10 +149,15 @@ internal sealed class BackendManagerDialog : Form
     private static ActionButton CreateButton(AppIcon icon, string text, int width, bool primary, EventHandler clicked)
     {
         var button = new ActionButton(icon, text, clicked, primary) { Margin = new Padding(0, 0, 8, 6) };
+        if (text.Length == 0)
+        {
+            button.Width = Math.Max(width, (int)Math.Round(32 * button.DeviceDpi / 96f));
+            return button;
+        }
         using var graphics = button.CreateGraphics();
         using var font = new Font("Microsoft YaHei UI", 9f);
         var textWidth = TextRenderer.MeasureText(graphics, text, font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
-        button.Width = Math.Max(width, textWidth + (int)Math.Round(48 * button.DeviceDpi / 96f));
+        button.Width = Math.Max(width, textWidth + (int)Math.Round((icon == AppIcon.None ? 32 : 56) * button.DeviceDpi / 96f));
         return button;
     }
 
@@ -178,9 +190,9 @@ internal sealed class BackendManagerDialog : Form
 
     private void UpdateBackendCard(DuoBackendDiagnostic backend)
     {
-        _backendValue.Text = backend.Backend == "core" ? "Core · ordinary-RDP" : "Child · 低侵入";
+        _backendValue.Text = backend.Backend == "core" ? "Core · 独立桌面" : "Child · 子桌面";
         var control = backend.Backend == "core"
-            ? backend.ControlAuthenticated == true ? "控制面已认证" : backend.ControlError ?? "控制面未就绪"
+            ? backend.ControlAuthenticated == true ? "本地连接正常" : backend.ControlError ?? "本地连接未就绪"
             : "默认后端";
         string child;
         try { child = Native.ChildSessionsEnabled() ? "子桌面已启用" : "子桌面未启用"; }
@@ -198,7 +210,7 @@ internal sealed class BackendManagerDialog : Form
         }
         var service = core.ServiceState == SessionCoreServiceState.Running ? "服务运行中" : "服务" + core.ServiceState;
         _coreValue.Text = service;
-        var control = core.ControlAuthenticated == true ? "控制面已认证" : core.ControlReachable ? "控制面可达但未认证" : core.ControlError ?? "控制面未检查";
+        var control = core.ControlAuthenticated == true ? "本地连接正常" : core.ControlReachable ? "本地服务未就绪" : core.ControlError ?? "本地连接未检查";
         _coreDetail.Text = "PID " + (core.ServicePid?.ToString() ?? "-") + " · " + control;
     }
 
@@ -211,7 +223,7 @@ internal sealed class BackendManagerDialog : Form
             return;
         }
         _mediationValue.Text = mediation.Installed ? "已启用" : "未启用";
-        var support = mediation.TermsrvSupported ? "当前 termsrv 已验证" : mediation.TermsrvPatchPatternMatched ? "仅模式匹配，未行为验证" : "当前 termsrv 不支持";
+        var support = mediation.TermsrvSupported ? "当前系统已验证" : mediation.TermsrvPatchPatternMatched ? "当前系统未验证" : "当前系统不支持";
         var version = mediation.TermsrvFileVersion?.Split(' ')[0] ?? "未知版本";
         _mediationDetail.Text = version + " · " + support;
     }
@@ -309,11 +321,8 @@ internal sealed class BackendManagerDialog : Form
     private async Task QuickEnableCoreAsync()
     {
         if (_busy) return;
-        var text = "启用 Core 后端会按需执行以下操作：\n\n" +
-                   "1. 安装或修复 BackDesk SessionCore Windows 服务；\n" +
-                   "2. 启用 TermService ordinary-RDP mediation；\n" +
-                   "3. 把 BackDesk 默认后端切换为 Core。\n\n" +
-                   "安装和 mediation 会请求管理员权限。启用 mediation 时会短暂停止并重启 TermService，可能断开活动 RDP 会话；安全软件也可能提示内存补丁行为。\n\n" +
+        var text = "启用 Core 后端会按需安装或修复 SessionCore、启用系统支持，并把默认后端切换为 Core。\n\n" +
+                   "操作需要管理员权限。启用过程中会短暂重启远程桌面服务，可能断开活动远程连接。\n\n" +
                    "是否继续？";
         if (!Confirm("启用 Core 后端", text)) return;
         SetBusy(true);
@@ -325,7 +334,7 @@ internal sealed class BackendManagerDialog : Form
             var restoreBeforeRepair = needsRepair && status.TermServiceMediation?.Installed == true;
             if (restoreBeforeRepair)
             {
-                AppendLog("服务状态异常且 mediation 已启用；先恢复 mediation，修复后再重新启用。");
+                AppendLog("服务状态异常且系统支持已启用；先还原系统支持，修复后再重新启用。");
                 RequireSuccess(await RunCoreStepAsync(["mediation", "restore"]), "mediation restore");
                 status = await InspectCoreAsync();
             }
@@ -334,17 +343,17 @@ internal sealed class BackendManagerDialog : Form
             else if (needsRepair)
                 RequireSuccess(await RunCoreStepAsync(["repair"]), "SessionCore repair");
             else
-                AppendLog("SessionCore 已安装且控制面可用，跳过安装/修复。");
+                AppendLog("SessionCore 已安装且连接正常，跳过安装/修复。");
 
             status = await InspectCoreAsync();
             if (status.TermServiceMediation?.Installed != true)
             {
                 var precheck = await Task.Run(TermServiceMediationManager.Evaluate);
                 if (!precheck.CanInstall)
-                    throw new InvalidOperationException("mediation 预检未通过：" + string.Join("；", precheck.BlockingReasons));
+                    throw new InvalidOperationException("系统支持检查未通过：" + string.Join("；", precheck.BlockingReasons));
                 RequireSuccess(await RunCoreStepAsync(["mediation", "install"]), "mediation install");
             }
-            else AppendLog("mediation 已启用，跳过安装。");
+            else AppendLog("系统支持已启用，跳过启用步骤。");
 
             RequireSuccess(await RunBackendStepAsync(["configure-core"]), "backend configure-core");
             AppendLog("Core 后端已启用。现在可以在主界面启动桌面，或把 MCP 配置复制到 AI 客户端。");
@@ -366,13 +375,13 @@ internal sealed class BackendManagerDialog : Form
         var status = await InspectCoreAsync();
         if (status.Installed && status.TermServiceMediation?.Installed == true)
         {
-            AppendLog("mediation 正在使用当前 payload；请先恢复 mediation，再修复 SessionCore。");
+            AppendLog("系统支持正在使用当前安装文件；请先还原系统支持，再修复 SessionCore。");
             return;
         }
         var operation = status.Installed ? "repair" : "install";
         var prompt = status.Installed
-            ? "修复会用当前便携包替换 SessionCore 安装目录，保留账户、token 和机器状态。服务会短暂停止。是否继续？"
-            : "安装会创建 BackDesk SessionCore 服务、两个受管本地账户、机器状态目录和本地控制 token。需要管理员权限。是否继续？";
+            ? "修复会更新 SessionCore 安装文件，保留现有账户和配置。服务会短暂停止。是否继续？"
+            : "安装会创建 SessionCore 服务、受管本地账户和本地配置。需要管理员权限。是否继续？";
         if (!Confirm(status.Installed ? "修复 SessionCore" : "安装 SessionCore", prompt)) return;
         await RunManagedOperationAsync(status.Installed ? "修复 SessionCore" : "安装 SessionCore", () => RunCoreStepAsync([operation]));
     }
@@ -380,7 +389,7 @@ internal sealed class BackendManagerDialog : Form
     private async Task UninstallAsync()
     {
         if (_busy) return;
-        var text = "卸载会停止并删除 SessionCore 服务、受管账户、安装目录和机器状态。若 mediation 仍启用，会先恢复原始 termsrv.dll。此操作需要管理员权限。\n\n是否继续？";
+        var text = "卸载会停止并删除 SessionCore 服务、受管账户、安装文件和本地配置。若系统支持仍启用，会先还原系统远程桌面组件。此操作需要管理员权限。\n\n是否继续？";
         if (!Confirm("卸载 SessionCore", text)) return;
         await RunManagedOperationAsync("卸载 SessionCore", () => RunCoreStepAsync(["uninstall"]));
     }
@@ -392,20 +401,20 @@ internal sealed class BackendManagerDialog : Form
         if (!precheck.CanInstall)
         {
             var reasons = string.Join("\n", precheck.BlockingReasons);
-            AppendLog("mediation 预检未通过：" + reasons);
-            MessageBox.Show(this, "当前系统不能安全启用 mediation：\n\n" + reasons, "mediation 预检", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            AppendLog("系统支持检查未通过：" + reasons);
+            MessageBox.Show(this, "当前系统不能启用 Core 系统支持：\n\n" + reasons, "系统支持检查", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         var warnings = precheck.Warnings.Length == 0 ? "" : "\n\n注意：\n" + string.Join("\n", precheck.Warnings);
-        if (!Confirm("启用 ordinary-RDP mediation", "启用后会替换 TermService 的 ServiceDll，并在服务进程内应用 ordinary-RDP patch。操作会短暂停止并重启 TermService，可能断开活动 RDP 会话。原始值会记录，失败时事务回滚。" + warnings + "\n\n是否继续？")) return;
-        await RunManagedOperationAsync("启用 mediation", () => RunCoreStepAsync(["mediation", "install"]));
+        if (!Confirm("启用系统支持", "启用后 Core 后端才能使用独立桌面。操作会短暂停止并重启远程桌面服务，可能断开活动远程连接。原系统配置会自动备份。" + warnings + "\n\n是否继续？")) return;
+        await RunManagedOperationAsync("启用系统支持", () => RunCoreStepAsync(["mediation", "install"]));
     }
 
     private async Task RestoreMediationAsync()
     {
         if (_busy) return;
-        if (!Confirm("恢复 ordinary-RDP mediation", "恢复会把 TermService ServiceDll 还原为原始 termsrv.dll，并短暂重启 TermService。ordinary-RDP 独立桌面功能将不可用。是否继续？")) return;
-        await RunManagedOperationAsync("恢复 mediation", () => RunCoreStepAsync(["mediation", "restore"]));
+        if (!Confirm("还原系统支持", "还原会恢复系统远程桌面组件，并短暂重启远程桌面服务。Core 独立桌面将不可用。是否继续？")) return;
+        await RunManagedOperationAsync("还原系统支持", () => RunCoreStepAsync(["mediation", "restore"]));
     }
 
     private async Task UseCoreAsync()
@@ -418,14 +427,14 @@ internal sealed class BackendManagerDialog : Form
     {
         if (_busy) return;
         if (_coreStatus?.TermServiceMediation?.Installed == true)
-            AppendLog("提示：切换回 Child 不会自动恢复 mediation；如不再需要 ordinary-RDP，请单独执行“恢复 mediation”。");
+            AppendLog("提示：切换回 Child 不会自动还原系统支持；如不再需要 Core，请单独执行“还原系统支持”。");
         await RunManagedOperationAsync("切换到 Child 后端", () => RunBackendStepAsync(["use", "child"]));
     }
 
     private async Task RotateTokenAsync()
     {
         if (_busy) return;
-        await RunManagedOperationAsync("轮换控制 Token", () => RunCoreStepAsync(["rotate-token"]));
+        await RunManagedOperationAsync("重置连接密钥", () => RunCoreStepAsync(["rotate-token"]));
     }
 
     private async Task RunManagedOperationAsync(string name, Func<Task<int>> operation)

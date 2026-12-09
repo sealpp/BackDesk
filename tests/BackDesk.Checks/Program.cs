@@ -624,8 +624,10 @@ static void CheckBackendManagerDialog()
     using var dialog = new BackendManagerDialog(refresh: false);
     var controls = ControlsDeep(dialog).ToArray();
     var buttons = controls.OfType<ActionButton>().ToArray();
-    foreach (var text in new[] { "启用子桌面", "启用 Core 后端", "安装 SessionCore", "卸载 SessionCore", "启用 mediation", "恢复 mediation", "切换到 Core", "切换到 Child", "轮换 Token", "刷新" })
+    foreach (var text in new[] { "启用子桌面", "启用 Core 后端", "安装 SessionCore", "卸载 SessionCore", "启用系统支持", "还原系统支持", "切换到 Core", "切换到 Child", "重置连接密钥", "Core 启动项" })
         Require(buttons.Any(button => button.Text == text), "The backend manager is missing the operation button: " + text);
+    foreach (var name in new[] { "刷新", "关闭", "打开日志目录" })
+        Require(buttons.Any(button => button.AccessibleName == name), "The backend manager is missing the icon button: " + name);
     Require(buttons.Single(button => button.Text == "卸载 SessionCore").Destructive, "SessionCore uninstall is not marked destructive.");
     var log = controls.OfType<TextBox>().Single();
     Require(log.Multiline && log.ReadOnly, "The backend manager operation log is editable or not multiline.");

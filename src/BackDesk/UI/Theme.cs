@@ -57,7 +57,9 @@ internal sealed class ActionButton : Button
         Text = text;
         Primary = primary;
         Quiet = text.Length == 0;
-        Size = new Size(text.Length == 0 ? 32 : 88, 32);
+        var initialTextWidth = text.Length == 0 ? 0 : TextRenderer.MeasureText(text, Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+        var initialPadding = icon == AppIcon.None ? 32 : 56;
+        Size = new Size(text.Length == 0 ? 32 : Math.Max(88, initialTextWidth + initialPadding), 32);
         MinimumSize = new Size(28, 24);
         Margin = new Padding(0, 0, 6, 0);
         Cursor = Cursors.Hand;
@@ -82,7 +84,8 @@ internal sealed class ActionButton : Button
         if (!AutoSize) return Size;
         int U(int value) => (int)Math.Round(value * DeviceDpi / 96f);
         int text = Text.Length == 0 ? 0 : TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
-        return new Size(Text.Length == 0 ? U(32) : text + U(16 + 8 + 24), U(32));
+        var hasIcon = Symbol != AppIcon.None;
+        return new Size(Text.Length == 0 ? U(32) : text + (hasIcon ? U(16 + 8 + 32) : U(32)), U(32));
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -109,10 +112,11 @@ internal sealed class ActionButton : Button
         using var brush = new SolidBrush(background);
         e.Graphics.FillPath(brush, path);
         if (!Primary && (!Quiet || Selected)) { using var pen = new Pen(Selected ? Color.FromArgb(191, 211, 255) : Theme.Border); e.Graphics.DrawPath(pen, path); }
-        int iconSize = U(16), gap = Text.Length == 0 ? 0 : U(8);
+        bool hasIcon = Symbol != AppIcon.None;
+        int iconSize = hasIcon ? U(16) : 0, gap = Text.Length == 0 || !hasIcon ? 0 : U(8);
         int textWidth = Text.Length == 0 ? 0 : Math.Min(TextRenderer.MeasureText(e.Graphics, Text, Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width, Math.Max(0, Width - U(24) - iconSize - gap));
         int left = (Width - iconSize - gap - textWidth) / 2;
-        AppIcons.Draw(e.Graphics, Symbol, new Rectangle(left, (Height - iconSize) / 2, iconSize, iconSize), foreground);
+        if (hasIcon) AppIcons.Draw(e.Graphics, Symbol, new Rectangle(left, (Height - iconSize) / 2, iconSize, iconSize), foreground);
         if (Text.Length > 0) TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(left + iconSize + gap, 0, textWidth, Height), foreground,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
         if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, new Rectangle(4, 4, Width - 8, Height - 8), foreground, background);

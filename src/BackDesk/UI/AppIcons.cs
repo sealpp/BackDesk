@@ -4,7 +4,7 @@ using System.Reflection;
 
 namespace BackDesk.UI;
 
-internal enum AppIcon { Play, Stop, Pointer, LogIn, Maximize, Restore, Config, Settings, Copy, Info, Folder, Save, Delete, Close, Monitor, ZoomIn }
+internal enum AppIcon { None, Play, Stop, Pointer, LogIn, Maximize, Restore, Config, Settings, Copy, Info, Folder, Save, Delete, Close, Monitor, ZoomIn, Refresh }
 
 internal static class AppIcons
 {
@@ -17,12 +17,14 @@ internal static class AppIcons
         AppIcon.Config => "plug", AppIcon.Settings => "settings", AppIcon.Copy => "copy",
         AppIcon.Info => "info", AppIcon.Folder => "folder-open", AppIcon.Save => "save",
         AppIcon.Delete => "trash-2", AppIcon.Close => "x", AppIcon.Monitor => "monitor",
-        AppIcon.ZoomIn => "zoom-in",
+        AppIcon.ZoomIn => "zoom-in", AppIcon.Refresh => "refresh-ccw",
+        AppIcon.None => "",
         _ => throw new ArgumentOutOfRangeException(nameof(icon))
     };
 
     internal static void Draw(Graphics graphics, AppIcon icon, Rectangle bounds, Color color)
     {
+        if (icon == AppIcon.None) return;
         var bitmap = Images.GetOrAdd(icon, value =>
         {
             using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("BackDesk.Icons." + Name(value) + ".png")
