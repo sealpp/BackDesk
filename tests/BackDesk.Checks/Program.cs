@@ -56,6 +56,8 @@ var checks = new (string Name, Func<Task> Run)[]
     ("Duo token configuration fails before any network request", DuoClientChecks.TokenConfiguration),
     ("Duo token file produces the exact bearer header", DuoClientChecks.TokenFileBearerHeader),
     ("backend selection persists child and Duo switching with environment overrides", DuoClientChecks.BackendSelectionPersistence),
+    ("backend manager exposes core and mediation operations without probing", () => OnSta(CheckBackendManagerDialog)),
+    ("core backend mode hides child-only controls and keeps lifecycle visible", () => OnSta(CheckCoreBackendHostUi)),
     ("SessionCore token generation and hashing reject malformed secrets", CoreCommandChecks.TokenFormatAndHash),
     ("legacy bundle and upgrade arguments are rejected before host mutation", CoreCommandChecks.LegacyBundleAndUpgradeArgumentsAreRejectedBeforeHostMutation),
     ("core mediation malformed arguments are rejected before elevation", CoreCommandChecks.MediationArgumentsAreRejectedBeforeElevation),
@@ -64,7 +66,8 @@ var checks = new (string Name, Func<Task> Run)[]
     ("repeated core repair rollback preserves the restored payload", CoreCommandChecks.RepairPayloadRestoreIsIdempotent),
     ("core rotate-token uses the control plane without token output", CoreCommandChecks.RotateTokenUsesControlPlaneWithoutTokenOutput),
     ("Duo diagnostics distinguish disabled, invalid, missing and unreachable configuration", DuoClientChecks.DiagnosticsConfiguration),
-    ("Duo diagnostics probe reports an authenticated control plane", DuoClientChecks.DiagnosticsProbe)
+    ("Duo diagnostics probe reports an authenticated control plane", DuoClientChecks.DiagnosticsProbe),
+    ("shared main core agent reattaches without implicit stop", DuoClientChecks.SharedMainAgentReattachesWithoutImplicitStop)
 };
 foreach (var (name, run) in checks) { await run(); Console.WriteLine("PASS " + name); }
 Console.WriteLine($"{checks.Length} checks passed. No desktop was created and no input was injected. Credential tests use an isolated synthetic entry.");
@@ -547,6 +550,66 @@ static Task SessionGuards()
     catch (InvalidOperationException) { launcherRejected = true; }
     Require(launcherRejected, "The worker launcher accepted the parent desktop.");
     return Task.CompletedTask;
+}
+
+static IEnumerable<Control> ControlsDeep(Control root)
+{
+    yield return root;
+    foreach (Control child in root.Controls)
+        foreach (var descendant in ControlsDeep(child)) yield return descendant;
+}
+
+static void CheckBackendManagerDialog()
+{
+    Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+    Application.EnableVisualStyles();
+    using var dialog = new BackendManagerDialog(refresh: false);
+    var controls = ControlsDeep(dialog).ToArray();
+    var buttons = controls.OfType<ActionButton>().ToArray();
+    foreach (var text in new[] { "启用子桌面", "启用 Core 后端", "安装 SessionCore", "卸载 SessionCore", "启用 mediation", "恢复 mediation", "切换到 Core", "切换到 Child", "轮换 Token", "刷新" })
+        Require(buttons.Any(button => button.Text == text), "The backend manager is missing the operation button: " + text);
+    Require(buttons.Single(button => button.Text == "卸载 SessionCore").Destructive, "SessionCore uninstall is not marked destructive.");
+    var log = controls.OfType<TextBox>().Single();
+    Require(log.Multiline && log.ReadOnly, "The backend manager operation log is editable or not multiline.");
+    Require(dialog.Text.Contains("后端"), "The backend manager does not have a Chinese management title.");
+}
+
+static void CheckCoreBackendHostUi()
+{
+    Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+    Application.EnableVisualStyles();
+    var previousChannel = Paths.Channel;
+    Paths.SetChannel("t" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        new BackendSettings { Backend = "core" }.Save();
+        using var host = new DesktopHost(false);
+        host.ShowInTaskbar = false;
+        host.Show();
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        T Field<T>(string name) => (T)typeof(DesktopHost).GetField(name, hidden)!.GetValue(host)!;
+        var initialStop = host.StopDesktopAsync().GetAwaiter().GetResult();
+        Require(initialStop.Phase == "stopped" && initialStop.ErrorCode is null,
+            "Stopping before any Core desktop existed unexpectedly contacted the control plane or failed.");
+        typeof(DesktopHost).GetMethod("SetState", hidden, null, [typeof(DesktopState)], null)!.Invoke(host,
+            [new DesktopState { Backend = "core", AgentId = "backdesk-main", Phase = "ready", RemoteSessionId = 3, Message = "Core 桌面运行中", ViewOnly = true }]);
+        Require(!Field<ActionButton>("_take").Visible, "Core mode exposed child input takeover.");
+        Require(!Field<ActionButton>("_signin").Visible, "Core mode exposed the child password sign-in button.");
+        var stopButton = Field<ActionButton>("_stop");
+        var reflectedState = Field<DesktopState>("_state");
+        Require(stopButton.Visible, $"Core mode did not expose the lifecycle stop action. state={reflectedState.Backend}/{reflectedState.Phase}/{reflectedState.AgentId} stopParent={stopButton.Parent?.Visible} stopVisible={stopButton.Visible}");
+        Require(!Field<ActionButton>("_emptyAction").Visible, "Core mode offered a duplicate start action while already ready.");
+        Require(Field<TableLayoutPanel>("_empty").Visible, "Core mode hid the explanatory service-session placeholder.");
+        Require(Field<Label>("_emptyTitle").Text.Contains("无画面预览"), "Core mode did not explain that local preview is unavailable.");
+        typeof(DesktopHost).GetMethod("SetState", hidden, null, [typeof(DesktopState)], null)!.Invoke(host,
+            [new DesktopState { Backend = "core", AgentId = "backdesk-main", Phase = "stopped", Message = "Core 桌面已结束", RequiresExplicitStart = true }]);
+        Require(!stopButton.Visible, "A stopped Core desktop kept the lifecycle stop action visible.");
+    }
+    finally
+    {
+        try { if (File.Exists(BackendSettings.FilePath)) File.Delete(BackendSettings.FilePath); }
+        finally { Paths.SetChannel(previousChannel); }
+    }
 }
 
 [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CommandLineToArgvW(string command, out int count);

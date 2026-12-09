@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -17,7 +18,7 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
         string TransportGeneration, uint? SessionId, int Phase);
 
     private readonly HttpClient http;
-    private readonly string agentId = "backdesk-" + Guid.NewGuid().ToString("N");
+    private readonly string agentId;
     private readonly string? template;
     private readonly string? endpointError;
     private readonly string? controlTokenError;
@@ -25,16 +26,23 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
     private Snapshot? snapshot;
     private int disposed;
 
-    private DuoAgentClient(Uri endpoint, string? template, string? controlToken, string? endpointError, string? controlTokenError)
+    private DuoAgentClient(Uri endpoint, string? template, string? controlToken, string? endpointError, string? controlTokenError, string? agentIdOverride)
     {
         http = new HttpClient { BaseAddress = endpoint, Timeout = TimeSpan.FromMinutes(3) };
         if (controlToken is not null) http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", controlToken);
+        agentId = EffectiveAgentId(agentIdOverride);
         this.template = template;
         this.endpointError = endpointError;
         this.controlTokenError = controlTokenError;
     }
 
-    internal static DuoAgentClient? TryCreate()
+    internal static string EffectiveAgentId(string? agentIdOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(agentIdOverride)) agentIdOverride = Environment.GetEnvironmentVariable("BACKDESK_CORE_AGENT_ID");
+        return string.IsNullOrWhiteSpace(agentIdOverride) ? "backdesk-main" : agentIdOverride.Trim();
+    }
+
+    internal static DuoAgentClient? TryCreate(string? agentIdOverride = null)
     {
         var selection = BackendSelection.Load();
         if (selection.ConfigurationError is not null)
@@ -44,10 +52,10 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
         if (options.Endpoint is null)
         {
             var endpointError = options.EndpointError ?? "core 后端需要 loopback BACKDESK_CORE_ENDPOINT。";
-            return new DuoAgentClient(new Uri("http://127.0.0.1/"), selection.DuoTemplate, null, endpointError, null);
+            return new DuoAgentClient(new Uri("http://127.0.0.1/"), selection.DuoTemplate, null, endpointError, null, agentIdOverride);
         }
         return new DuoAgentClient(options.Endpoint, selection.DuoTemplate,
-            options.HasValidToken ? options.Token : null, null, options.TokenError);
+            options.HasValidToken ? options.Token : null, null, options.TokenError, agentIdOverride);
     }
 
     private void RequireValidConfiguration()
@@ -63,7 +71,11 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
         await EnsureSuccessAsync(response, cancel).ConfigureAwait(false);
         var values = await response.Content.ReadFromJsonAsync<Snapshot[]>(Paths.Json, cancel).ConfigureAwait(false) ?? [];
         snapshot = values.SingleOrDefault(value => string.Equals(value.AgentId, agentId, StringComparison.Ordinal));
-        return ToState(snapshot);
+        var state = ToState(snapshot);
+        if (snapshot is null && File.Exists(StopMarkerFile))
+            state = state with { AgentId = agentId, RequiresExplicitStart = true, Message = "Core 桌面已停止。请显式启动后再继续。" };
+        if (snapshot is not null) ClearStopMarker();
+        return state;
     }
 
     public Task<DesktopState> ShowAsync(CancellationToken cancel) => StatusAsync(cancel);
@@ -72,6 +84,22 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
         RequireValidConfiguration();
+        ClearStopMarker();
+        await StatusAsync(cancel).ConfigureAwait(false);
+        if (snapshot is not null)
+        {
+            var waitUntil = DateTimeOffset.UtcNow.AddSeconds(75);
+            while (snapshot is not null && snapshot.Phase != 6 && DateTimeOffset.UtcNow < waitUntil)
+            {
+                await Task.Delay(500, cancel).ConfigureAwait(false);
+                await StatusAsync(cancel).ConfigureAwait(false);
+            }
+            if (snapshot is not null)
+            {
+                if (snapshot.Phase != 6) throw new DesktopException("core_desktop_not_ready", "Core 桌面已在启动，但等待就绪超时。");
+                return ToState(snapshot);
+            }
+        }
         var body = template is null ? null : JsonContent.Create(new { template });
         using var response = await http.PostAsync("api/agents/" + Uri.EscapeDataString(agentId) + "/start", body, cancel).ConfigureAwait(false);
         await EnsureSuccessAsync(response, cancel).ConfigureAwait(false);
@@ -89,11 +117,13 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
 
     public async Task<DesktopState> StopAsync(CancellationToken cancel)
     {
+        if (snapshot is null) await StatusAsync(cancel).ConfigureAwait(false);
         if (snapshot is null) return new DesktopState { Backend = "core", AgentId = agentId, Message = "桌面已结束", RequiresExplicitStart = true };
         RequireValidConfiguration();
         using var response = await http.PostAsync("api/agents/" + Uri.EscapeDataString(agentId) + "/stop", null, cancel).ConfigureAwait(false);
         await EnsureSuccessAsync(response, cancel).ConfigureAwait(false);
         snapshot = null;
+        MarkStopped();
         return new DesktopState { Backend = "core", AgentId = agentId, Message = "桌面已结束", RequiresExplicitStart = true };
     }
 
@@ -112,6 +142,27 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
     {
         cancel.ThrowIfCancellationRequested();
         return Task.FromResult<IAsyncDisposable>(NoopLease.Instance);
+    }
+
+    private string StopMarkerFile => Path.Combine(Paths.StateDirectory,
+        "core-agent-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(agentId))).ToLowerInvariant() + ".stopped");
+
+    private void MarkStopped()
+    {
+        try
+        {
+            Directory.CreateDirectory(Paths.StateDirectory);
+            File.WriteAllText(StopMarkerFile, DateTimeOffset.UtcNow.ToString("O"));
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private void ClearStopMarker()
+    {
+        try { if (File.Exists(StopMarkerFile)) File.Delete(StopMarkerFile); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private async Task<JsonObject> SendAsync(string method, JsonObject parameters, CancellationToken cancel)
@@ -160,17 +211,22 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
     {
         if (response.IsSuccessStatusCode) return;
         if (response.StatusCode == HttpStatusCode.Unauthorized)
-            throw new DesktopException("duo_control_unauthorized", "DuoCore 拒绝了本地控制令牌。请更新 Duo 后端令牌配置。");
+            throw new DesktopException("duo_control_unauthorized", "SessionCore 拒绝了本地控制令牌。请在“后端与系统管理”中轮换 Token 或修复服务配置。");
         var text = await response.Content.ReadAsStringAsync(cancel).ConfigureAwait(false);
-        throw new DesktopException("duo_control_failed", $"DuoCore control request failed ({(int)response.StatusCode}): {text}");
+        var detail = text;
+        try
+        {
+            var body = JsonNode.Parse(text)?.AsObject();
+            detail = body?["detail"]?.GetValue<string>() ?? body?["error"]?.GetValue<string>() ?? text;
+        }
+        catch (Exception error) when (error is System.Text.Json.JsonException or InvalidOperationException) { }
+        throw new DesktopException("duo_control_failed", $"SessionCore 控制请求失败（{(int)response.StatusCode}）：{detail}");
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
-        try { if (snapshot is not null) await StopAsync(CancellationToken.None).ConfigureAwait(false); }
-        catch (Exception error) { Log.Error("Duo Agent cleanup", error); }
-        http.Dispose();
+        if (Interlocked.Exchange(ref disposed, 1) == 0) http.Dispose();
+        return ValueTask.CompletedTask;
     }
 
     private sealed class NoopLease : IAsyncDisposable

@@ -48,8 +48,9 @@ internal sealed partial class DesktopHost : Form
         var commands = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Anchor = AnchorStyles.Left, Margin = Padding.Empty };
         var utilities = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Anchor = AnchorStyles.Right, Margin = Padding.Empty };
         var mcp = new ActionButton(AppIcon.Config, "", (_, _) => ShowConfiguration()) { AccessibleName = "MCP 配置" };
+        var backend = new ActionButton(AppIcon.Monitor, "", (_, _) => ShowBackendManager()) { AccessibleName = "后端与系统管理", Margin = Padding.Empty };
         var settings = new ActionButton(AppIcon.Settings, "", (_, _) => ShowSettings()) { AccessibleName = "设置", Margin = Padding.Empty };
-        _tips.SetToolTip(mcp, "MCP 配置"); _tips.SetToolTip(settings, "设置");
+        _tips.SetToolTip(mcp, "MCP 配置"); _tips.SetToolTip(backend, "后端与系统管理"); _tips.SetToolTip(settings, "设置");
         _start = new ActionButton(AppIcon.Play, "启动", async (_, _) => await StartDesktopAsync(false), true) { AutoSize = true };
         _stop = new ActionButton(AppIcon.Stop, "结束", async (_, _) => await ConfirmStopAsync()) { Destructive = true, Quiet = true, AutoSize = true, Margin = new Padding(8, 0, 0, 0) };
         _take = new ActionButton(AppIcon.Pointer, "接管", (_, _) => ToggleInput()) { AutoSize = true };
@@ -57,7 +58,7 @@ internal sealed partial class DesktopHost : Form
         _maximize = new ActionButton(AppIcon.Maximize, "", (_, _) => WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized) { AccessibleName = "最大化" };
         _upscale = new ActionButton(AppIcon.ZoomIn, "", (_, _) => ToggleUpscaling()) { AccessibleName = "放大画面" };
         commands.Controls.AddRange([_start, _take, _signin, _stop]);
-        utilities.Controls.AddRange([_upscale, _maximize, mcp, settings]);
+        utilities.Controls.AddRange([_upscale, _maximize, mcp, backend, settings]);
         toolbar.Controls.Add(commands, 0, 0); toolbar.Controls.Add(utilities, 2, 0);
         _tips.SetToolTip(_start, "启动或重新连接桌面");
         _tips.SetToolTip(_stop, "结束桌面，关闭其中的应用");
@@ -105,6 +106,7 @@ internal sealed partial class DesktopHost : Form
         menu.Items.Add("打开 BackDesk", null, (_, _) => Reveal());
         menu.Items.Add("启动桌面", null, async (_, _) => await StartDesktopAsync(false));
         menu.Items.Add("登录…", null, async (_, _) => await StartDesktopAsync(true));
+        menu.Items.Add("后端与系统管理…", null, (_, _) => ShowBackendManager());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("结束桌面…", null, async (_, _) => await ConfirmStopAsync());
         menu.Items.Add("结束桌面并退出…", null, async (_, _) => { if (await ConfirmStopAsync()) { _allowClose = true; Close(); } });
@@ -146,28 +148,31 @@ internal sealed partial class DesktopHost : Form
         if (IsDisposed) return;
         bool starting = _state.Phase is "starting" or "connecting" or "signing_in" or "starting_worker";
         bool stopping = _state.Phase == "stopping";
+        bool coreMode = CoreBackendSelected() || (_state.Backend == "core" && _state.Phase != "stopped");
+        bool coreActive = _state.Backend == "core" && _state.Phase != "stopped" && (_state.AgentId is not null || starting || stopping);
+        bool coreReady = coreMode && _state.Ready;
         _statusLabel.Text = _state.Message;
         _tips.SetToolTip(_statusLabel, _state.Message);
         _dot.ForeColor = _state.Ready ? Theme.Green : _state.ErrorCode is not null ? Theme.Red : Theme.Muted;
-        _modeLabel.Text = _state.Ready ? (_state.ViewOnly ? "只读" : "接管中") : "";
+        _modeLabel.Text = coreReady ? "Core · 服务会话" : _state.Ready ? (_state.ViewOnly ? "只读" : "接管中") : "";
         _modeLabel.ForeColor = _state.ViewOnly ? Theme.Muted : Theme.Blue;
         UpdateUpscaleButton();
         _start.Enabled = !starting && !stopping && !_state.Ready && _state.Phase != "needs_setup";
         _start.Visible = !_state.Ready && _state.Phase != "needs_sign_in" && !_showSignIn;
         _start.Text = _state.Phase == "detached" ? "重连" : "启动";
-        _stop.Enabled = !stopping && (starting || _state.ChildSessionId is not null || _state.Phase != "stopped");
-        _stop.Visible = starting || _state.ChildSessionId is not null;
-        _take.Enabled = _state.Ready && Volatile.Read(ref _operationHeld) == 0;
-        _take.Visible = _state.Ready;
+        _stop.Enabled = !stopping && (starting || _state.ChildSessionId is not null || coreActive || _state.Phase != "stopped");
+        _stop.Visible = starting || _state.ChildSessionId is not null || coreActive;
+        _take.Enabled = !coreMode && _state.Ready && Volatile.Read(ref _operationHeld) == 0;
+        _take.Visible = !coreMode && _state.Ready;
         _take.Primary = _state.Ready && _state.ViewOnly;
         _take.Selected = !_state.ViewOnly;
         _take.Text = _state.ViewOnly ? "接管" : "交还";
         _take.Invalidate();
-        _signin.Visible = !_showSignIn && (_state.Phase is "needs_sign_in" or "detached" || _state.Phase == "error" && _rdp?.LoginCompleted != true);
+        _signin.Visible = !coreMode && !_showSignIn && (_state.Phase is "needs_sign_in" or "detached" || _state.Phase == "error" && _rdp?.LoginCompleted != true);
         _signin.Primary = _state.Phase == "needs_sign_in";
         _signin.Enabled = !starting && !stopping;
         _diagnostics.Visible = _state.ErrorCode is not null;
-        _emptyTitle.Text = starting ? _state.StartupStage switch
+        _emptyTitle.Text = coreReady ? "Core 桌面运行中（服务内会话，无画面预览）" : starting ? _state.StartupStage switch
         {
             "capture" => "正在准备画面…",
             "input_method" => "正在准备输入法…",
@@ -178,7 +183,7 @@ internal sealed partial class DesktopHost : Form
             "needs_setup" => "需要启用子桌面",
             "error" => "桌面未能就绪",
             "detached" => "桌面连接已断开",
-            _ => "桌面尚未启动"
+            _ => coreMode ? "Core 桌面尚未启动" : "桌面尚未启动"
         };
         _emptyAction.Text = _state.Phase == "needs_sign_in" ? "登录" : _state.Phase == "detached" ? "重新连接" : "启动桌面";
         _emptyAction.Symbol = _state.Phase == "needs_sign_in" ? AppIcon.LogIn : AppIcon.Play;
@@ -187,9 +192,9 @@ internal sealed partial class DesktopHost : Form
         _empty.GetControlFromPosition(0, 1)!.Visible = !showSignIn;
         _empty.RowStyles[1].Height = showSignIn ? 0 : 65f * DeviceDpi / 96f;
         _loginPanel.Visible = showSignIn;
-        _emptyAction.Visible = !showSignIn;
+        _emptyAction.Visible = !showSignIn && !coreReady;
         _loginPanel.UpdateState(starting, _state.ErrorCode is not null ? _state.Message : _credentialNotice);
-        _empty.Visible = !_state.Ready;
+        _empty.Visible = !_state.Ready || coreReady;
         if (_empty.Visible) _empty.BringToFront(); else _rdp?.BringToFront();
         _tray.Text = "BackDesk · " + (_state.Ready ? (_state.ViewOnly ? "运行中" : "接管中") : starting ? "连接中" : "待命");
     }
@@ -266,6 +271,12 @@ internal sealed partial class DesktopHost : Form
         format.SelectedIndex = 0;
         var copy = new ActionButton(AppIcon.Copy, "复制", (_, _) => { Clipboard.SetText(text.Text); }) { Primary = true, Location = new Point(494, 278), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
         dialog.Controls.AddRange([format, text, copy]); dialog.ResumeLayout(true); dialog.ShowDialog(this);
+    }
+
+    private void ShowBackendManager()
+    {
+        using var dialog = new BackendManagerDialog();
+        dialog.ShowDialog(this);
     }
 
     private void ShowSettings()

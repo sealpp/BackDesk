@@ -91,13 +91,13 @@ MCP 连接与子桌面的生命周期分别管理。客户端断开时释放该�
 
 ### 2. 启用 Windows 子桌面
 
-首次使用前，在便携包目录下以管理员身份打开 PowerShell，运行：
+双击 `BackDesk.exe` 打开监视器，点击右上角的「后端与系统管理」图标，然后点击「启用子桌面」。Windows 会按需弹出 UAC 管理员确认。
+
+如果提示需要重新登录，请保存工作，**完整注销 Windows 后再登录**。锁屏或重启 AI 客户端不能替代注销。自动化或诊断场景也可以使用：
 
 ```powershell
 .\BackDesk.exe enable | Out-Host
 ```
-
-如果提示需要重新登录，请保存工作，**完整注销 Windows 后再登录**。锁屏或重启 AI 客户端不能替代注销。
 
 ### 3. 接入 AI 客户端
 
@@ -153,7 +153,11 @@ MCP 重连后，请使用新的 Cua 工具会话，重新观察窗口并刷新�
 
 ### 实验性 SessionCore 后端
 
-默认后端仍是系统侵入性较低的 Child Session。实验性 SessionCore 后端使用本机 SYSTEM 服务和 loopback 控制面，可按用户环境显式切换，并随时切回：
+默认后端仍是系统侵入性较低的 Child Session。实验性 SessionCore 后端使用本机 SYSTEM 服务和 loopback 控制面，可按用户环境显式切换，并随时切回。
+
+图形界面是普通使用的主入口：打开 `BackDesk.exe`，点击右上角的「后端与系统管理」图标，即可查看当前后端、SessionCore 服务和 mediation 状态，并执行「启用 Core 后端」一键流程。面板也提供单独的安装、修复、卸载、启用/恢复 mediation、切换后端和轮换控制 token 操作。安装、卸载、repair 与 mediation 修改仍会按需弹出 Windows UAC；这是系统安全边界，但不需要打开 PowerShell 或记忆命令。
+
+CLI 仍可用于自动化和诊断：
 
 ```powershell
 .\BackDesk.exe backend use child | Out-Host
@@ -164,7 +168,7 @@ MCP 重连后，请使用新的 Cua 工具会话，重新观察窗口并刷新�
 
 `backend.json` 只保存后端选择、endpoint、token 文件路径和模板名，不保存 token 内容。`BACKDESK_BACKEND`、`BACKDESK_CORE_ENDPOINT`、`BACKDESK_CORE_TOKEN`、`BACKDESK_CORE_TOKEN_FILE` 和 `BACKDESK_CORE_TEMPLATE` 可临时覆盖保存的配置；旧 `BACKDESK_DUO_*` 名称暂时仍作为兼容别名读取。
 
-SessionCore 生命周期入口已接入 CLI：
+SessionCore 生命周期也可通过 CLI 管理：
 
 ```powershell
 # 只读状态；普通用户可运行，不请求管理员权限
@@ -196,6 +200,8 @@ TermService mediation 是独立、显式的侵入式系统配置步骤，不会�
 .\BackDesk.exe core mediation install | Out-Host
 .\BackDesk.exe core mediation restore | Out-Host
 ```
+
+Core 模式下，主界面与 MCP 默认共享 `backdesk-main` 主桌面：GUI 可以启动、重连和停止同一个桌面，AI 客户端随后会附着到它；MCP 客户端退出不会自动停止桌面，结束桌面必须显式点击“结束”或调用停止工具。需要隔离的高级场景可设置 `BACKDESK_CORE_AGENT_ID`。ordinary-RDP 会话由服务在后台维护，当前版本暂不提供本地画面预览或人工接管。
 
 mediation 只在完成行为验证的精确 `termsrv.dll` 版本/hash 上启用；如果 `ServiceDll` 已经是未知第三方值，BackDesk 会拒绝覆盖。安装前会记录原始注册表值，失败时按事务回滚；`core uninstall` 在删除 payload 前也会先恢复原始 `termsrv.dll` 入口，避免留下悬空路径。受控实机验证已经覆盖 Windows 11 `termsrv.dll` `10.0.26100.9949`：install/restore 事务可以正确停止依赖服务、替换并恢复 `ServiceDll`；live-service patch 生效后，SessionCore `/start` 成功创建 `BdCoreA` 的 independent ordinary-RDP Active desktop，目标会话 proxy 与 CUA MCP `initialize` 成功，`/stop` 成功结束并清理会话，最后自动恢复 stock `termsrv.dll`。这仍是精确 hash 上的实验性后端；不同 Windows 更新、第三方安全软件和会话策略仍可能影响可用性，不要把单次受控验证当作全面兼容性保证。便携包包含完整 FreeRDP runtime 闭包。
 
