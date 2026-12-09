@@ -660,6 +660,14 @@ static void CheckCoreBackendHostUi()
         Require(stopButton.Visible, $"Core mode did not expose the lifecycle stop action. state={reflectedState.Backend}/{reflectedState.Phase}/{reflectedState.AgentId} stopParent={stopButton.Parent?.Visible} stopVisible={stopButton.Visible}");
         Require(!Field<ActionButton>("_emptyAction").Visible, "Core mode offered a duplicate start action while already ready.");
         Require(!Field<TableLayoutPanel>("_empty").Visible, "Core mode kept the startup placeholder over the embedded viewer.");
+        using var coreViewer = new CoreViewerControl();
+        typeof(DesktopHost).GetField("_coreViewer", hidden)!.SetValue(host, coreViewer);
+        if (File.Exists(ViewerSettings.FilePath)) File.Delete(ViewerSettings.FilePath);
+        var toggleUpscaling = typeof(DesktopHost).GetMethod("ToggleUpscaling", hidden)!;
+        toggleUpscaling.Invoke(host, null);
+        Require(ViewerSettings.Load().AllowUpscaling, "Core mode ignored the upscaling toggle because no child RDP control exists.");
+        toggleUpscaling.Invoke(host, null);
+        Require(!ViewerSettings.Load().AllowUpscaling, "Core mode could not turn upscaling back off.");
         typeof(DesktopHost).GetMethod("SetState", hidden, null, [typeof(DesktopState)], null)!.Invoke(host,
             [new DesktopState { Backend = "core", AgentId = "backdesk-main", Phase = "stopped", Message = "Core 桌面已结束", RequiresExplicitStart = true }]);
         Require(!stopButton.Visible, "A stopped Core desktop kept the lifecycle stop action visible.");

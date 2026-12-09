@@ -247,7 +247,8 @@ internal sealed partial class DesktopHost : Form
 
     private void ToggleUpscaling()
     {
-        if (!_state.Ready || _rdp?.SupportsUpscaling != true) return;
+        var supported = _state.Backend == "core" ? _coreViewer is not null : _rdp?.SupportsUpscaling == true;
+        if (!_state.Ready || !supported) return;
         _viewerSettings = _viewerSettings with { AllowUpscaling = !_viewerSettings.AllowUpscaling };
         try { _viewerSettings.Save(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Log.Error("viewer settings write", error); }
