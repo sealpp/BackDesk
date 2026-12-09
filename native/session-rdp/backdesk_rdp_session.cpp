@@ -420,7 +420,7 @@ BOOL end_paint(rdpContext*)
 BOOL post_connect(freerdp* instance)
 {
     if (!instance || !instance->context || !instance->context->settings) return FALSE;
-    if (!gdi_init(instance, PIXEL_FORMAT_XRGB32)) return FALSE;
+    if (!gdi_init(instance, PIXEL_FORMAT_BGRX32)) return FALSE;
     instance->context->update->BeginPaint = begin_paint;
     instance->context->update->EndPaint = end_paint;
     return TRUE;
