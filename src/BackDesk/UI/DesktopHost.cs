@@ -30,6 +30,14 @@ internal sealed partial class DesktopHost : Form
     private readonly Panel _viewportStrip = new() { Dock = DockStyle.Top, Height = 36, BackColor = Theme.Surface, Visible = false };
     private ActionButton? _stripTake;
     private ActionButton? _stripScale;
+    private readonly Panel _narrowStrip = new() { Width = 14, BackColor = Theme.Surface, Visible = false, Cursor = Cursors.Hand };
+    private readonly Panel _flyout = new() { Width = 236, BackColor = Theme.Surface, Visible = false };
+    private readonly System.Windows.Forms.Timer _flyoutTimer = new() { Interval = 350 };
+    private bool _sidebarCollapsed;
+    private bool _coreLayoutCache;
+    private readonly TableLayoutPanel shell;
+    private readonly Panel sidebarFrame;
+    private readonly Panel canvasFrame;
     private readonly Label _contextLabel = Theme.Label("", 9f, Theme.Muted);
     private RdpControl? _rdp;
     private RdpControl? _coreRdp;
@@ -75,15 +83,15 @@ internal sealed partial class DesktopHost : Form
         _tips.SetToolTip(_signin, "使用账户密码登录子桌面");
         _tips.SetToolTip(_maximize, "最大化 / 还原（F11）");
 
-        var canvasFrame = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 0) };
+        canvasFrame = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 0) };
         canvasFrame.Controls.Add(_viewport);
         _contextLabel.Dock = DockStyle.Fill; _contextLabel.TextAlign = ContentAlignment.MiddleLeft; _contextLabel.Padding = new Padding(8, 0, 0, 0); _contextLabel.Margin = Padding.Empty;
         _viewportStrip.Controls.Add(_contextLabel);
         canvasFrame.Controls.Add(_viewportStrip);
         _viewportStrip.BringToFront();
-        var sidebarFrame = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 0, 0), Margin = Padding.Empty };
+        sidebarFrame = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 0, 0), Margin = Padding.Empty };
         sidebarFrame.Controls.Add(_sidebar);
-        var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, Padding = Padding.Empty };
+        shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, Padding = Padding.Empty };
         shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 236));
         shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -122,6 +130,7 @@ internal sealed partial class DesktopHost : Form
         footer.Controls.Add(_dot, 0, 0); footer.Controls.Add(_statusLabel, 1, 0); footer.Controls.Add(footerActions, 2, 0);
         root.Controls.Add(toolbar, 0, 0); root.Controls.Add(shell, 0, 1); root.Controls.Add(footer, 0, 2);
         var coreLayout = BackendSelection.Load().CoreSelected;
+        _coreLayoutCache = coreLayout;
         shell.ColumnStyles[0].Width = coreLayout ? 236 : 0;
         sidebarFrame.Visible = coreLayout;
         _sidebar.Visible = coreLayout;
@@ -143,6 +152,36 @@ internal sealed partial class DesktopHost : Form
             _viewportStrip.Resize += (_, _) => PositionStripButtons();
         }
         _sidebar.ActionRequested += (agentId, action) => ConfirmSidebarAction(agentId, action);
+        _sidebar.ModeToggleRequested += () => _sidebar.Compact = !_sidebar.Compact;
+        _sidebar.CollapseRequested += () => SetSidebarCollapsed(true);
+        _narrowStrip.Click += (_, _) => SetSidebarCollapsed(false);
+        _narrowStrip.MouseEnter += (_, _) => ShowFlyout();
+        _narrowStrip.Paint += (_, pe) =>
+        {
+            using var font = new Font("Microsoft YaHei UI", 8f);
+            using var brush = new SolidBrush(Theme.Muted);
+            pe.Graphics.DrawString("\u00bb", font, brush, 1, _narrowStrip.Height / 2 - 8);
+        };
+        _flyoutTimer.Tick += (_, _) =>
+        {
+            if (!_flyout.Visible) { _flyoutTimer.Stop(); return; }
+            var cursorInFlyout = _flyout.RectangleToScreen(_flyout.ClientRectangle).Contains(Cursor.Position);
+            var cursorInStrip = _narrowStrip.RectangleToScreen(_narrowStrip.ClientRectangle).Contains(Cursor.Position);
+            if (!cursorInFlyout && !cursorInStrip)
+            {
+                _flyoutTimer.Stop();
+                HideFlyout();
+            }
+        };
+        canvasFrame.Resize += (_, _) =>
+        {
+            _narrowStrip.Bounds = new Rectangle(0, 0, 14, canvasFrame.Height);
+            _flyout.Bounds = new Rectangle(0, 0, 236, canvasFrame.Height);
+        };
+        canvasFrame.Controls.Add(_narrowStrip);
+        canvasFrame.Controls.Add(_flyout);
+        _narrowStrip.BringToFront();
+        _flyout.BringToFront();
         _sidebar.SelectionChanged += id =>
         {
             if (id is null || string.Equals(id, _selectedAgentId, StringComparison.Ordinal)) return;
@@ -324,6 +363,59 @@ internal sealed partial class DesktopHost : Form
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Log.Error("viewer settings write", error); }
         UpdateUpscaleButton();
         LayoutRdp();
+    }
+
+    private void SetSidebarCollapsed(bool collapsed)
+    {
+        if (!_coreLayoutCache) return;
+        _sidebarCollapsed = collapsed;
+        if (collapsed)
+        {
+            shell.ColumnStyles[0].Width = 0;
+            sidebarFrame.Visible = false;
+            _narrowStrip.Bounds = new Rectangle(0, 0, 14, canvasFrame.Height);
+            _narrowStrip.Visible = true;
+            _narrowStrip.BringToFront();
+        }
+        else
+        {
+            _narrowStrip.Visible = false;
+            HideFlyout();
+            DockSidebarBack();
+        }
+    }
+
+    private void DockSidebarBack()
+    {
+        if (!ReferenceEquals(sidebarFrame.Parent, shell))
+        {
+            sidebarFrame.Parent?.Controls.Remove(sidebarFrame);
+            shell.Controls.Add(sidebarFrame, 0, 0);
+        }
+        shell.ColumnStyles[0].Width = 236;
+        sidebarFrame.Visible = _coreLayoutCache;
+    }
+
+    private void ShowFlyout()
+    {
+        if (!_sidebarCollapsed) return;
+        if (!ReferenceEquals(sidebarFrame.Parent, _flyout))
+        {
+            sidebarFrame.Parent?.Controls.Remove(sidebarFrame);
+            sidebarFrame.Dock = DockStyle.Fill;
+            _flyout.Controls.Add(sidebarFrame);
+            sidebarFrame.Visible = true;
+        }
+        _flyout.Bounds = new Rectangle(0, 0, 236, canvasFrame.Height);
+        _flyout.Visible = true;
+        _flyout.BringToFront();
+        _flyoutTimer.Start();
+    }
+
+    private void HideFlyout()
+    {
+        _flyout.Visible = false;
+        if (_sidebarCollapsed) sidebarFrame.Visible = false;
     }
 
     private void PositionStripButtons()

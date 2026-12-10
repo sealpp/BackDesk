@@ -22,12 +22,48 @@ internal sealed class AgentSidebar : Panel
 
     internal event Action<string?>? SelectionChanged;
 
+    /// <summary>Raised when the header mode toggle is clicked.</summary>
+    internal event Action? ModeToggleRequested;
+
+    /// <summary>Raised when the header collapse button is clicked.</summary>
+    internal event Action? CollapseRequested;
+
+    private bool compact;
+
+    /// <summary>Compact mode renders single-line rows without thumbnails for fast switching.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal bool Compact
+    {
+        get => compact;
+        set
+        {
+            if (compact == value) return;
+            compact = value;
+            UpdateModeButton();
+            Invalidate();
+        }
+    }
+
+    private readonly Button modeButton = new() { FlatStyle = FlatStyle.Flat, Font = new Font("Microsoft YaHei UI", 7.5f), Size = new Size(44, 20), BackColor = Theme.Surface, Cursor = Cursors.Hand, TabStop = false };
+    private readonly Button collapseButton = new() { FlatStyle = FlatStyle.Flat, Font = new Font("Microsoft YaHei UI", 7.5f), Size = new Size(24, 20), Text = "«", BackColor = Theme.Surface, Cursor = Cursors.Hand, TabStop = false };
+
+    private void UpdateModeButton() => modeButton.Text = compact ? "预览" : "紧凑";
+
     /// <summary>Session-scoped action invoked from a card: "start" or "stop" for the given agent id.</summary>
     internal event Action<string, string>? ActionRequested;
 
     internal AgentSidebar()
     {
         DoubleBuffered = true;
+        modeButton.Click += (_, _) => ModeToggleRequested?.Invoke();
+        collapseButton.Click += (_, _) => CollapseRequested?.Invoke();
+        modeButton.FlatAppearance.BorderColor = Theme.Border;
+        collapseButton.FlatAppearance.BorderColor = Theme.Border;
+        UpdateModeButton();
+        Controls.Add(modeButton);
+        Controls.Add(collapseButton);
+        LayoutHeaderButtons();
+        Resize += (_, _) => LayoutHeaderButtons();
         BackColor = Theme.Surface;
         Width = 228;
         Dock = DockStyle.Fill;
@@ -86,6 +122,7 @@ internal sealed class AgentSidebar : Panel
 
     private int CardHeight()
     {
+        if (compact) return 38;
         var width = ClientSize.Width - CardPadding * 2;
         var thumb = (int)((width - 16) * 9 / 16.0);
         // top padding + thumbnail + gap + id row + badge row + instance row + bottom padding
@@ -166,6 +203,12 @@ internal sealed class AgentSidebar : Panel
         _ => ("未知", Theme.Muted)
     };
 
+    private void LayoutHeaderButtons()
+    {
+        collapseButton.Location = new Point(Math.Max(0, ClientSize.Width - collapseButton.Width - 8), 6);
+        modeButton.Location = new Point(Math.Max(0, collapseButton.Left - modeButton.Width - 4), 6);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
@@ -202,6 +245,18 @@ internal sealed class AgentSidebar : Panel
             {
                 graphics.FillRectangle(cardBrush, bounds);
                 graphics.DrawRectangle(borderPen, bounds);
+            }
+            if (compact)
+            {
+                var badgeC = PhaseBadge(entry.Phase);
+                using (var dotBrush = new SolidBrush(badgeC.Color))
+                    graphics.FillEllipse(dotBrush, bounds.X + 8, bounds.Y + 9, 8, 8);
+                var shortC = entry.AgentId.StartsWith("backdesk-", StringComparison.Ordinal) ? entry.AgentId["backdesk-".Length..] : entry.AgentId;
+                using (var brush = new SolidBrush(Theme.Text))
+                    graphics.DrawString(shortC, idFont, brush, bounds.X + 22, bounds.Y + 5);
+                using (var brush = new SolidBrush(entry.Phase == 11 ? Theme.Red : Theme.Muted))
+                    graphics.DrawString(badgeC.Text + (entry.SessionId is uint cid ? " · 会话 " + cid : ""), smallFont, brush, bounds.X + 22, bounds.Y + 20);
+                continue;
             }
             var thumbArea = new Rectangle(bounds.X + 8, bounds.Y + 8, bounds.Width - 16, (int)((bounds.Width - 16) * 9 / 16.0));
             var image = entry.Phase == 6 ? ThumbnailFor(entry) : null;
