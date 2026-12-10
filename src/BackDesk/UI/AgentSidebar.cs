@@ -7,7 +7,7 @@ namespace BackDesk.UI;
 /// live thumbnail, phase badge, and instance information. Cards follow the
 /// monitor as the source of truth; selection drives the main viewport.
 /// </summary>
-internal sealed class AgentSidebar : Control
+internal sealed class AgentSidebar : Panel
 {
     private const int CardPadding = 10;
     private const int CardGap = 8;
