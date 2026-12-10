@@ -10,15 +10,15 @@ internal static class BackendCommand
         if (arguments.Length == 0 || arguments is ["show"])
         {
             var selection = BackendSelection.Load();
-            var core = await DuoBackendDiagnostics.InspectAsync(cancel).ConfigureAwait(false);
+            var core = await CoreBackendDiagnostics.InspectAsync(cancel).ConfigureAwait(false);
             await stdout.WriteLineAsync(JsonSerializer.Serialize(new
             {
                 selection.Backend,
                 selection.Source,
                 selection.ConfigurationError,
-                coreEndpoint = selection.DuoEndpoint,
-                coreTokenFile = selection.DuoTokenFile,
-                coreTemplate = selection.DuoTemplate,
+                coreEndpoint = selection.CoreEndpoint,
+                coreTokenFile = selection.CoreTokenFile,
+                coreTemplate = selection.CoreTemplate,
                 coreBackend = core
             }, Paths.Json)).ConfigureAwait(false);
             return selection.ConfigurationError is null ? 0 : 1;
@@ -26,15 +26,15 @@ internal static class BackendCommand
 
         if (arguments is ["use", var backend])
         {
-            if (backend is not ("child" or "core" or "duo")) throw new ArgumentException("Backend must be child or core.");
-            var canonical = backend == "duo" ? "core" : backend;
+            if (backend is not ("child" or "core")) throw new ArgumentException("Backend must be child or core.");
+            var canonical = backend == "core" ? "core" : backend;
             var settings = BackendSettings.Load() with { Backend = canonical };
             settings.Save();
-            await stdout.WriteLineAsync(JsonSerializer.Serialize(new { changed = true, backend = canonical, legacyAlias = backend == "duo", settingsFile = BackendSettings.FilePath }, Paths.Json)).ConfigureAwait(false);
+            await stdout.WriteLineAsync(JsonSerializer.Serialize(new { changed = true, backend = canonical, legacyAlias = backend == "core", settingsFile = BackendSettings.FilePath }, Paths.Json)).ConfigureAwait(false);
             return 0;
         }
 
-        if (arguments.Length != 0 && arguments[0] is "configure-core" or "configure-duo")
+        if (arguments.Length != 0 && arguments[0] is "configure-core" or "configure-core")
         {
             string? endpoint = null, tokenFile = null, template = null;
             for (int i = 1; i < arguments.Length; i++)
@@ -55,26 +55,26 @@ internal static class BackendCommand
             endpoint ??= SessionCoreLayout.ControlUri.ToString();
             tokenFile ??= SessionCoreLayout.UserTokenFile;
             if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) ||
-                uri.Scheme is not ("http" or "https") || !DuoControlOptions.IsLoopback(uri.Host))
+                uri.Scheme is not ("http" or "https") || !CoreControlOptions.IsLoopback(uri.Host))
                 throw new ArgumentException("Core endpoint must be a loopback HTTP/HTTPS address.");
             tokenFile = Path.GetFullPath(tokenFile);
             var existing = BackendSettings.Load();
             var settings = existing with
             {
                 Backend = "core",
-                DuoEndpoint = uri.ToString(),
-                DuoTokenFile = tokenFile,
-                DuoTemplate = template,
-                DuoCoreBundle = null
+                CoreEndpoint = uri.ToString(),
+                CoreTokenFile = tokenFile,
+                CoreTemplate = template,
+                CoreBundle = null
             };
             settings.Save();
             await stdout.WriteLineAsync(JsonSerializer.Serialize(new
             {
                 changed = true,
                 backend = "core",
-                endpoint = settings.DuoEndpoint,
-                tokenFile = settings.DuoTokenFile,
-                template = settings.DuoTemplate,
+                endpoint = settings.CoreEndpoint,
+                tokenFile = settings.CoreTokenFile,
+                template = settings.CoreTemplate,
                 tokenStored = false,
                 settingsFile = BackendSettings.FilePath
             }, Paths.Json)).ConfigureAwait(false);

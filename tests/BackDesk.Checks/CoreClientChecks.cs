@@ -3,7 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using BackDesk.Runtime;
 
-internal static class DuoClientChecks
+internal static class CoreClientChecks
 {
     private const string Token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -12,31 +12,31 @@ internal static class DuoClientChecks
     internal static async Task TokenConfiguration()
     {
         using var missing = new EnvironmentScope("http://127.0.0.1:9/", null, null);
-        await using (var client = DuoAgentClient.TryCreate() ?? throw new InvalidOperationException("The loopback Duo backend was not selected."))
+        await using (var client = CoreAgentClient.TryCreate() ?? throw new InvalidOperationException("The loopback core backend was not selected."))
         {
             var error = await ExpectDesktopError(client);
-            Require(error.Code == "duo_control_token_missing", "A missing Duo control token did not fail before the network request.");
+            Require(error.Code == "core_control_token_missing", "A missing control token did not fail before the network request.");
         }
 
-        Environment.SetEnvironmentVariable("BACKDESK_DUO_TOKEN", "not-a-hex-token");
-        await using (var client = DuoAgentClient.TryCreate() ?? throw new InvalidOperationException("The loopback Duo backend was not selected."))
+        Environment.SetEnvironmentVariable("BACKDESK_CORE_TOKEN", "not-a-hex-token");
+        await using (var client = CoreAgentClient.TryCreate() ?? throw new InvalidOperationException("The loopback core backend was not selected."))
         {
             var error = await ExpectDesktopError(client);
-            Require(error.Code == "duo_control_token_missing", "A malformed Duo control token did not fail before the network request.");
+            Require(error.Code == "core_control_token_missing", "A malformed control token did not fail before the network request.");
         }
 
-        Environment.SetEnvironmentVariable("BACKDESK_DUO_ENDPOINT", "http://192.0.2.1:8080/");
-        Environment.SetEnvironmentVariable("BACKDESK_DUO_TOKEN", Token);
-        await using (var client = DuoAgentClient.TryCreate() ?? throw new InvalidOperationException("An invalid explicit Duo endpoint was silently ignored."))
+        Environment.SetEnvironmentVariable("BACKDESK_CORE_ENDPOINT", "http://192.0.2.1:8080/");
+        Environment.SetEnvironmentVariable("BACKDESK_CORE_TOKEN", Token);
+        await using (var client = CoreAgentClient.TryCreate() ?? throw new InvalidOperationException("An invalid explicit core endpoint was silently ignored."))
         {
             var error = await ExpectDesktopError(client);
-            Require(error.Code == "duo_control_endpoint_invalid", "A non-loopback Duo endpoint did not fail before backend selection or network use.");
+            Require(error.Code == "core_control_endpoint_invalid", "A non-loopback core endpoint did not fail before backend selection or network use.");
         }
     }
 
     internal static async Task TokenFileBearerHeader()
     {
-        var tokenFile = Path.Combine(Path.GetTempPath(), "backdesk-duo-token-" + Guid.NewGuid().ToString("N"));
+        var tokenFile = Path.Combine(Path.GetTempPath(), "backdesk-core-token-" + Guid.NewGuid().ToString("N"));
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         try
@@ -44,14 +44,14 @@ internal static class DuoClientChecks
             File.WriteAllText(tokenFile, Token + "\n");
             var port = ((IPEndPoint)listener.LocalEndpoint).Port;
             using var environment = new EnvironmentScope("http://127.0.0.1:" + port + "/", null, tokenFile);
-            await using var client = DuoAgentClient.TryCreate() ?? throw new InvalidOperationException("The loopback Duo backend was not selected.");
+            await using var client = CoreAgentClient.TryCreate() ?? throw new InvalidOperationException("The loopback core backend was not selected.");
             var accept = listener.AcceptTcpClientAsync();
             var status = client.StatusAsync(CancellationToken.None);
             using var connection = await accept.WaitAsync(TimeSpan.FromSeconds(5));
             using var stream = connection.GetStream();
             var request = await ReadHeadersAsync(stream);
             var authorization = request.Split("\r\n").FirstOrDefault(line => line.StartsWith("Authorization:", StringComparison.OrdinalIgnoreCase));
-            Require(authorization == "Authorization: Bearer " + Token, "The Duo token file did not produce the exact bearer header.");
+            Require(authorization == "Authorization: Bearer " + Token, "The core token file did not produce the exact bearer header.");
             await WriteJsonAsync(stream, "[]");
             var state = await status.WaitAsync(TimeSpan.FromSeconds(5));
             Require(state.Backend == "core", "The local core status response was not accepted after authentication.");
@@ -74,22 +74,22 @@ internal static class DuoClientChecks
             Require(compatibility.Backend == "core" && compatibility.Source == "environment-endpoint",
                 "A loopback core endpoint no longer selects the core backend when no saved backend exists.");
 
-            Environment.SetEnvironmentVariable("BACKDESK_DUO_ENDPOINT", null);
-            new BackendSettings { Backend = "child", DuoEndpoint = "http://127.0.0.1:38299/", DuoTokenFile = "token-path" }.Save(settingsFile);
+            Environment.SetEnvironmentVariable("BACKDESK_CORE_ENDPOINT", null);
+            new BackendSettings { Backend = "child", CoreEndpoint = "http://127.0.0.1:38299/", CoreTokenFile = "token-path" }.Save(settingsFile);
             var child = BackendSelection.Load(settingsFile);
-            Require(child.Backend == "child" && child.Source == "file" && child.DuoEndpoint == "http://127.0.0.1:38299/",
-                "An explicit child selection did not win over the legacy Duo endpoint environment variable.");
+            Require(child.Backend == "child" && child.Source == "file" && child.CoreEndpoint == "http://127.0.0.1:38299/",
+                "An explicit child selection did not win over the legacy core endpoint environment variable.");
 
-            new BackendSettings { Backend = "core", DuoEndpoint = "http://127.0.0.1:38299/", DuoTokenFile = "token-path", DuoTemplate = "template-a", DuoCoreBundle = "bundle-path" }.Save(settingsFile);
+            new BackendSettings { Backend = "core", CoreEndpoint = "http://127.0.0.1:38299/", CoreTokenFile = "token-path", CoreTemplate = "template-a", CoreBundle = "bundle-path" }.Save(settingsFile);
             var core = BackendSelection.Load(settingsFile);
-            Require(core.CoreSelected && core.Source == "file" && core.DuoTokenFile == "token-path" && core.DuoTemplate == "template-a",
+            Require(core.CoreSelected && core.Source == "file" && core.CoreTokenFile == "token-path" && core.CoreTemplate == "template-a",
                 "A persisted core selection did not round-trip its endpoint, token file and template.");
-            Require((BackendSettings.Load(settingsFile)).DuoCoreBundle == "bundle-path", "A persisted Duo selection did not round-trip its core bundle.");
+            Require((BackendSettings.Load(settingsFile)).CoreBundle == "bundle-path", "A persisted core selection did not round-trip its core bundle.");
 
             Environment.SetEnvironmentVariable("BACKDESK_BACKEND", "child");
             var overridden = BackendSelection.Load(settingsFile);
             Require(overridden.Backend == "child" && overridden.Source == "environment",
-                "BACKDESK_BACKEND did not temporarily override the persisted Duo selection.");
+                "BACKDESK_BACKEND did not temporarily override the persisted core selection.");
 
             Environment.SetEnvironmentVariable("BACKDESK_BACKEND", "invalid");
             var invalid = BackendSelection.Load(settingsFile);
@@ -106,24 +106,24 @@ internal static class DuoClientChecks
     internal static async Task DiagnosticsConfiguration()
     {
         using var environment = new EnvironmentScope("", null, null);
-        var disabled = await DuoBackendDiagnostics.InspectAsync(CancellationToken.None);
+        var disabled = await CoreBackendDiagnostics.InspectAsync(CancellationToken.None);
         Require(!disabled.EndpointConfigured && disabled.TokenError is null && !disabled.ProbeAttempted,
-            "An absent Duo endpoint was reported as a token configuration error.");
+            "An absent core endpoint was reported as a token configuration error.");
 
-        Environment.SetEnvironmentVariable("BACKDESK_DUO_ENDPOINT", "http://192.0.2.1:8080/");
-        var invalid = await DuoBackendDiagnostics.InspectAsync(CancellationToken.None);
+        Environment.SetEnvironmentVariable("BACKDESK_CORE_ENDPOINT", "http://192.0.2.1:8080/");
+        var invalid = await CoreBackendDiagnostics.InspectAsync(CancellationToken.None);
         Require(invalid.EndpointConfigured && invalid.Endpoint is null && invalid.EndpointError is not null && !invalid.ProbeAttempted,
-            "A non-loopback Duo endpoint did not produce a configuration diagnostic.");
+            "A non-loopback core endpoint did not produce a configuration diagnostic.");
 
-        Environment.SetEnvironmentVariable("BACKDESK_DUO_ENDPOINT", "http://127.0.0.1:9/");
-        var missingToken = await DuoBackendDiagnostics.InspectAsync(CancellationToken.None);
+        Environment.SetEnvironmentVariable("BACKDESK_CORE_ENDPOINT", "http://127.0.0.1:9/");
+        var missingToken = await CoreBackendDiagnostics.InspectAsync(CancellationToken.None);
         Require(missingToken.Endpoint is not null && missingToken.TokenError is not null && !missingToken.ProbeAttempted,
-            "A missing Duo token did not suppress the network probe.");
+            "A missing core token did not suppress the network probe.");
 
-        Environment.SetEnvironmentVariable("BACKDESK_DUO_TOKEN", Token);
-        var unreachable = await DuoBackendDiagnostics.InspectAsync(CancellationToken.None);
+        Environment.SetEnvironmentVariable("BACKDESK_CORE_TOKEN", Token);
+        var unreachable = await CoreBackendDiagnostics.InspectAsync(CancellationToken.None);
         Require(unreachable.ProbeAttempted && unreachable.ControlReachable == false && unreachable.ControlAuthenticated is null,
-            "An unreachable Duo control plane was not distinguished from an authentication failure.");
+            "An unreachable core control plane was not distinguished from an authentication failure.");
     }
 
     internal static async Task SharedMainAgentReattachesWithoutImplicitStop()
@@ -178,11 +178,11 @@ internal static class DuoClientChecks
         {
             var port = ((IPEndPoint)listener.LocalEndpoint).Port;
             using var environment = new EnvironmentScope("http://127.0.0.1:" + port + "/", Token, null);
-            var first = DuoAgentClient.TryCreate() ?? throw new InvalidOperationException("The loopback core backend was not selected.");
+            var first = CoreAgentClient.TryCreate() ?? throw new InvalidOperationException("The loopback core backend was not selected.");
             var firstState = await first.StartAsync(CancellationToken.None);
             Require(firstState.AgentId == "backdesk-main" && firstState.Backend == "core", "The default core client did not use the shared main agent.");
 
-            var second = DuoAgentClient.TryCreate() ?? throw new InvalidOperationException("The second loopback core backend was not selected.");
+            var second = CoreAgentClient.TryCreate() ?? throw new InvalidOperationException("The second loopback core backend was not selected.");
             var secondState = await second.StartAsync(CancellationToken.None);
             Require(secondState.AgentId == "backdesk-main" && secondState.Backend == "core", "A second core client did not attach to the shared main agent.");
             await first.DisposeAsync();
@@ -191,12 +191,12 @@ internal static class DuoClientChecks
             Require(Volatile.Read(ref startPosts) == 1, "Reattaching to the shared main agent incorrectly posted another start request.");
             Require(!requests.Any(line => line.Contains("/stop", StringComparison.Ordinal)), "Disposing a core client implicitly stopped the shared main desktop.");
 
-            var third = DuoAgentClient.TryCreate() ?? throw new InvalidOperationException("The third loopback core backend was not selected.");
+            var third = CoreAgentClient.TryCreate() ?? throw new InvalidOperationException("The third loopback core backend was not selected.");
             await third.StopAsync(CancellationToken.None);
             await third.DisposeAsync();
             Require(Volatile.Read(ref stopPosts) == 1, "An explicit shared desktop stop did not reach the control plane exactly once.");
 
-            var fourth = DuoAgentClient.TryCreate() ?? throw new InvalidOperationException("The fourth loopback core backend was not selected.");
+            var fourth = CoreAgentClient.TryCreate() ?? throw new InvalidOperationException("The fourth loopback core backend was not selected.");
             var stoppedState = await fourth.StatusAsync(CancellationToken.None);
             Require(stoppedState.RequiresExplicitStart, "A manual shared desktop stop did not survive across core client processes.");
             var restarted = await fourth.StartAsync(CancellationToken.None);
@@ -224,28 +224,28 @@ internal static class DuoClientChecks
             var port = ((IPEndPoint)listener.LocalEndpoint).Port;
             using var environment = new EnvironmentScope("http://127.0.0.1:" + port + "/", Token, null);
             var accept = listener.AcceptTcpClientAsync();
-            var inspect = DuoBackendDiagnostics.InspectAsync(CancellationToken.None);
+            var inspect = CoreBackendDiagnostics.InspectAsync(CancellationToken.None);
             using var connection = await accept.WaitAsync(TimeSpan.FromSeconds(5));
             using var stream = connection.GetStream();
             var request = await ReadHeadersAsync(stream);
             Require(request.Contains("\r\nAuthorization: Bearer " + Token + "\r\n", StringComparison.Ordinal),
-                "The Duo diagnostics probe did not use the configured bearer token.");
+                "The core diagnostics probe did not use the configured bearer token.");
             await WriteJsonAsync(stream, "[{},{}]");
             var diagnostic = await inspect.WaitAsync(TimeSpan.FromSeconds(5));
             Require(diagnostic.ProbeAttempted && diagnostic.ControlReachable == true && diagnostic.ControlAuthenticated == true &&
                 diagnostic.ControlStatus == 200 && diagnostic.AgentCount == 2 && diagnostic.ControlError is null &&
                 diagnostic.TokenSource == "environment",
-                "The Duo diagnostics probe did not report an authenticated control plane.");
+                "The core diagnostics probe did not report an authenticated control plane.");
         }
         finally { listener.Stop(); }
     }
 
-    private static async Task<DesktopException> ExpectDesktopError(DuoAgentClient client)
+    private static async Task<DesktopException> ExpectDesktopError(CoreAgentClient client)
     {
         try
         {
             await client.StatusAsync(CancellationToken.None);
-            throw new InvalidOperationException("The Duo status request unexpectedly succeeded.");
+            throw new InvalidOperationException("The status request unexpectedly succeeded.");
         }
         catch (DesktopException error) { return error; }
     }
@@ -257,7 +257,7 @@ internal static class DuoClientChecks
         while (!EndsWithDoubleCrlf(headerBytes))
         {
             var read = await stream.ReadAsync(buffer).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
-            Require(read == 1, "The Duo request ended before its headers completed.");
+            Require(read == 1, "The request ended before its headers completed.");
             headerBytes.Add(buffer[0]);
         }
         return Encoding.ASCII.GetString(headerBytes.ToArray());
@@ -272,7 +272,7 @@ internal static class DuoClientChecks
         while (offset < length)
         {
             var read = await stream.ReadAsync(buffer.AsMemory(offset, length - offset)).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
-            Require(read > 0, "The Duo request ended before its body completed.");
+            Require(read > 0, "The request ended before its body completed.");
             offset += read;
         }
     }
@@ -293,24 +293,24 @@ internal static class DuoClientChecks
 
     private sealed class EnvironmentScope : IDisposable
     {
-        private readonly string? endpoint = Environment.GetEnvironmentVariable("BACKDESK_DUO_ENDPOINT");
-        private readonly string? token = Environment.GetEnvironmentVariable("BACKDESK_DUO_TOKEN");
-        private readonly string? tokenFile = Environment.GetEnvironmentVariable("BACKDESK_DUO_TOKEN_FILE");
+        private readonly string? endpoint = Environment.GetEnvironmentVariable("BACKDESK_CORE_ENDPOINT");
+        private readonly string? token = Environment.GetEnvironmentVariable("BACKDESK_CORE_TOKEN");
+        private readonly string? tokenFile = Environment.GetEnvironmentVariable("BACKDESK_CORE_TOKEN_FILE");
         private readonly string? coreAgentId = Environment.GetEnvironmentVariable("BACKDESK_CORE_AGENT_ID");
 
         internal EnvironmentScope(string newEndpoint, string? newToken, string? newTokenFile)
         {
-            Environment.SetEnvironmentVariable("BACKDESK_DUO_ENDPOINT", newEndpoint);
-            Environment.SetEnvironmentVariable("BACKDESK_DUO_TOKEN", newToken);
-            Environment.SetEnvironmentVariable("BACKDESK_DUO_TOKEN_FILE", newTokenFile);
+            Environment.SetEnvironmentVariable("BACKDESK_CORE_ENDPOINT", newEndpoint);
+            Environment.SetEnvironmentVariable("BACKDESK_CORE_TOKEN", newToken);
+            Environment.SetEnvironmentVariable("BACKDESK_CORE_TOKEN_FILE", newTokenFile);
             Environment.SetEnvironmentVariable("BACKDESK_CORE_AGENT_ID", null);
         }
 
         public void Dispose()
         {
-            Environment.SetEnvironmentVariable("BACKDESK_DUO_ENDPOINT", endpoint);
-            Environment.SetEnvironmentVariable("BACKDESK_DUO_TOKEN", token);
-            Environment.SetEnvironmentVariable("BACKDESK_DUO_TOKEN_FILE", tokenFile);
+            Environment.SetEnvironmentVariable("BACKDESK_CORE_ENDPOINT", endpoint);
+            Environment.SetEnvironmentVariable("BACKDESK_CORE_TOKEN", token);
+            Environment.SetEnvironmentVariable("BACKDESK_CORE_TOKEN_FILE", tokenFile);
             Environment.SetEnvironmentVariable("BACKDESK_CORE_AGENT_ID", coreAgentId);
         }
     }

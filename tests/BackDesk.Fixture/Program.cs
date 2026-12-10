@@ -7,7 +7,7 @@ internal static class Program
     private static void Main(string[] args)
     {
         if (args.Length != 1) return;
-        bool mvp = args[0] == "--duo-mvp";
+        bool mvp = args[0] == "--core-mvp";
         string? output = mvp ? null : Path.GetFullPath(args[0]);
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();

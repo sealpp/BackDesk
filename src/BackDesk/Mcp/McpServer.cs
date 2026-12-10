@@ -5,7 +5,7 @@ using BackDesk.Runtime;
 
 namespace BackDesk.Mcp;
 
-internal sealed class McpServer(IDesktopClient desktop, DuoAgentClient? duo = null) : IAsyncDisposable
+internal sealed class McpServer(IDesktopClient desktop, CoreAgentClient? core = null) : IAsyncDisposable
 {
     private readonly SemaphoreSlim _output = new(1, 1);
     private readonly SemaphoreSlim _operation = new(1, 1);
@@ -13,7 +13,7 @@ internal sealed class McpServer(IDesktopClient desktop, DuoAgentClient? duo = nu
     private DriverBridge? _bridge;
     private TextWriter? _writer;
     private bool _initialized;
-    private readonly DuoAgentClient? _duo = duo;
+    private readonly CoreAgentClient? _core = core;
 
     internal async Task RunAsync(TextReader input, TextWriter output, CancellationToken cancel = default)
     {
@@ -49,7 +49,7 @@ internal sealed class McpServer(IDesktopClient desktop, DuoAgentClient? duo = nu
                 if (method == "initialize")
                 {
                     _initialized = true;
-                    var instructions = _duo is null
+                    var instructions = _core is null
                         ? "Cua tools run in a separate background Windows desktop and start it on first use. MCP initialization never starts a desktop. Use backdesk_status to inspect, backdesk_show to watch, and backdesk_stop only to sign out the entire desktop. Disconnecting preserves it. Cua lifecycle labels and element tokens belong to their transport; after reconnecting, use a fresh Cua session and observe again. After a manual stop, call backdesk_start explicitly to resume. Never replay uncertain input without observing."
                         : "Cua tools run in an ordinary RDP session owned by the SessionCore broker. MCP initialization never starts a desktop. By default the GUI and MCP connections share the backdesk-main desktop; disconnecting does not stop it. Use backdesk_status to inspect, backdesk_start explicitly after a manual stop, and backdesk_stop only when the shared desktop should end. Never replay uncertain input without observing.";
                     await WriteAsync(Result(id, new JsonObject
@@ -107,7 +107,7 @@ internal sealed class McpServer(IDesktopClient desktop, DuoAgentClient? duo = nu
     internal async Task<JsonObject> CallAsync(string name, JsonObject args, CancellationToken cancel)
     {
         if (Catalog.Validate(name, args) is { } invalid) return Text(invalid, true, "invalid_arguments");
-        if (_duo is not null) return await CallDuoAsync(name, args, cancel).ConfigureAwait(false);
+        if (_core is not null) return await CallCoreAsync(name, args, cancel).ConfigureAwait(false);
         if (name == "backdesk_status") return State(await desktop.StatusAsync(cancel));
         if (name == "backdesk_start") return State(await desktop.StartAsync(cancel), requireReady: true);
         if (name == "backdesk_show") return State(await desktop.ShowAsync(cancel));
@@ -150,24 +150,24 @@ internal sealed class McpServer(IDesktopClient desktop, DuoAgentClient? duo = nu
         finally { _operation.Release(); }
     }
 
-    private async Task<JsonObject> CallDuoAsync(string name, JsonObject args, CancellationToken cancel)
+    private async Task<JsonObject> CallCoreAsync(string name, JsonObject args, CancellationToken cancel)
     {
-        if (name == "backdesk_status") return State(await _duo!.StatusAsync(cancel));
-        if (name == "backdesk_start") return State(await _duo!.StartAsync(cancel), requireReady: true);
-        if (name == "backdesk_show") return State(await _duo!.StatusAsync(cancel));
-        if (name == "backdesk_stop") return State(await _duo!.StopAsync(cancel));
-        var state = await _duo!.StatusAsync(cancel).ConfigureAwait(false);
+        if (name == "backdesk_status") return State(await _core!.StatusAsync(cancel));
+        if (name == "backdesk_start") return State(await _core!.StartAsync(cancel), requireReady: true);
+        if (name == "backdesk_show") return State(await _core!.StatusAsync(cancel));
+        if (name == "backdesk_stop") return State(await _core!.StopAsync(cancel));
+        var state = await _core!.StatusAsync(cancel).ConfigureAwait(false);
         if (!state.Ready)
         {
             if (state.RequiresExplicitStart) return Text("The desktop was stopped. Call backdesk_start explicitly before continuing.", true, "desktop_stopped");
-            if (state.AgentId is null) state = await _duo.StartAsync(cancel).ConfigureAwait(false);
+            if (state.AgentId is null) state = await _core.StartAsync(cancel).ConfigureAwait(false);
         }
         if (!state.Ready) return State(state, requireReady: true);
         if (!state.ViewOnly) return Text("The user is controlling the desktop. Hand it back before continuing.", true, "user_control");
         try
         {
-            await using var held = await _duo.HoldOperationAsync(cancel).ConfigureAwait(false);
-            return await _duo.CallAsync(name, args, cancel).ConfigureAwait(false);
+            await using var held = await _core.HoldOperationAsync(cancel).ConfigureAwait(false);
+            return await _core.CallAsync(name, args, cancel).ConfigureAwait(false);
         }
         catch (DesktopException error) when (error.Code is "user_control" or "desktop_busy")
         {
@@ -206,6 +206,6 @@ internal sealed class McpServer(IDesktopClient desktop, DuoAgentClient? duo = nu
     public async ValueTask DisposeAsync()
     {
         if (_bridge is not null) await _bridge.DisposeAsync();
-        if (_duo is not null) await _duo.DisposeAsync();
+        if (_core is not null) await _core.DisposeAsync();
     }
 }

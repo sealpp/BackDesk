@@ -167,7 +167,7 @@ internal sealed class BackendManagerDialog : Form
         _refreshing = true;
         try
         {
-            var backendTask = Task.Run(() => DuoBackendDiagnostics.InspectAsync(CancellationToken.None));
+            var backendTask = Task.Run(() => CoreBackendDiagnostics.InspectAsync(CancellationToken.None));
             var coreTask = Task.Run(() => SessionCoreStatusInspector.InspectAsync(CancellationToken.None));
             await Task.WhenAll(backendTask, coreTask);
             if (IsDisposed) return;
@@ -188,7 +188,7 @@ internal sealed class BackendManagerDialog : Form
         finally { _refreshing = false; }
     }
 
-    private void UpdateBackendCard(DuoBackendDiagnostic backend)
+    private void UpdateBackendCard(CoreBackendDiagnostic backend)
     {
         _backendValue.Text = backend.Backend == "core" ? "Core · 独立桌面" : "Child · 子桌面";
         var control = backend.Backend == "core"

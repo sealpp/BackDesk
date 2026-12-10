@@ -11,10 +11,10 @@ namespace BackDesk.Runtime;
 
 /// <summary>
 /// Optional client for the reconstructed SYSTEM session broker. It is enabled
-/// only when BACKDESK_DUO_ENDPOINT points at a loopback DuoCore control API;
+/// only when BACKDESK_CORE_ENDPOINT points at a loopback SessionCore control API;
 /// otherwise the existing Child Session backend remains unchanged.
 /// </summary>
-internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
+internal sealed class CoreAgentClient : IDesktopClient, IAsyncDisposable
 {
     private sealed record Snapshot(string AgentId, string InstanceName, Guid Attempt,
         string TransportGeneration, uint? SessionId, int Phase, string? Failure,
@@ -36,7 +36,7 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
         ? new CoreConnectionInfo(value.UserName!, value.Domain ?? "", value.Password!, value.Width, value.Height)
         : null;
 
-    private DuoAgentClient(Uri endpoint, string? template, string? controlToken, string? endpointError, string? controlTokenError, string? agentIdOverride)
+    private CoreAgentClient(Uri endpoint, string? template, string? controlToken, string? endpointError, string? controlTokenError, string? agentIdOverride)
     {
         http = new HttpClient { BaseAddress = endpoint, Timeout = TimeSpan.FromMinutes(3) };
         if (controlToken is not null) http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", controlToken);
@@ -52,26 +52,26 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
         return string.IsNullOrWhiteSpace(agentIdOverride) ? "backdesk-main" : agentIdOverride.Trim();
     }
 
-    internal static DuoAgentClient? TryCreate(string? agentIdOverride = null)
+    internal static CoreAgentClient? TryCreate(string? agentIdOverride = null)
     {
         var selection = BackendSelection.Load();
         if (selection.ConfigurationError is not null)
             throw new DesktopException("backend_configuration_invalid", selection.ConfigurationError);
-        if (!selection.DuoSelected) return null;
-        var options = DuoControlOptions.Load();
+        if (!selection.CoreSelected) return null;
+        var options = CoreControlOptions.Load();
         if (options.Endpoint is null)
         {
             var endpointError = options.EndpointError ?? "core 后端需要 loopback BACKDESK_CORE_ENDPOINT。";
-            return new DuoAgentClient(new Uri("http://127.0.0.1/"), selection.DuoTemplate, null, endpointError, null, agentIdOverride);
+            return new CoreAgentClient(new Uri("http://127.0.0.1/"), selection.CoreTemplate, null, endpointError, null, agentIdOverride);
         }
-        return new DuoAgentClient(options.Endpoint, selection.DuoTemplate,
+        return new CoreAgentClient(options.Endpoint, selection.CoreTemplate,
             options.HasValidToken ? options.Token : null, null, options.TokenError, agentIdOverride);
     }
 
     private void RequireValidConfiguration()
     {
-        if (endpointError is not null) throw new DesktopException("duo_control_endpoint_invalid", endpointError);
-        if (controlTokenError is not null) throw new DesktopException("duo_control_token_missing", controlTokenError);
+        if (endpointError is not null) throw new DesktopException("core_control_endpoint_invalid", endpointError);
+        if (controlTokenError is not null) throw new DesktopException("core_control_token_missing", controlTokenError);
     }
 
     public async Task<DesktopState> StatusAsync(CancellationToken cancel)
@@ -133,7 +133,7 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
             using var response = await http.PostAsync("api/agents/" + Uri.EscapeDataString(agentId) + "/start", body, cancel).ConfigureAwait(false);
             await EnsureSuccessAsync(response, cancel).ConfigureAwait(false);
             snapshot = await response.Content.ReadFromJsonAsync<Snapshot>(Paths.Json, cancel).ConfigureAwait(false)
-                ?? throw new IOException("DuoCore returned an empty Agent session");
+                ?? throw new IOException("SessionCore returned an empty Agent session");
         }
         return ToState(snapshot);
     }
@@ -279,7 +279,7 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
         using var response = await http.PostAsync("api/agents/" + Uri.EscapeDataString(agentId) + "/rpc", content, cancel).ConfigureAwait(false);
         await EnsureSuccessAsync(response, cancel).ConfigureAwait(false);
         return JsonNode.Parse(await response.Content.ReadAsStringAsync(cancel))?.AsObject()
-            ?? throw new IOException("DuoCore returned an invalid JSON-RPC response");
+            ?? throw new IOException("SessionCore returned an invalid JSON-RPC response");
     }
 
     private static DesktopState ToState(Snapshot? value) => value is null
@@ -296,7 +296,7 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
     {
         if (response.IsSuccessStatusCode) return;
         if (response.StatusCode == HttpStatusCode.Unauthorized)
-            throw new DesktopException("duo_control_unauthorized", "SessionCore 拒绝了本地控制令牌。请在“后端与系统管理”中轮换 Token 或修复服务配置。");
+            throw new DesktopException("core_control_unauthorized", "SessionCore 拒绝了本地控制令牌。请在“后端与系统管理”中轮换 Token 或修复服务配置。");
         var text = await response.Content.ReadAsStringAsync(cancel).ConfigureAwait(false);
         var detail = text;
         try
@@ -305,7 +305,7 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
             detail = body?["detail"]?.GetValue<string>() ?? body?["error"]?.GetValue<string>() ?? text;
         }
         catch (Exception error) when (error is System.Text.Json.JsonException or InvalidOperationException) { }
-        throw new DesktopException("duo_control_failed", $"SessionCore 控制请求失败（{(int)response.StatusCode}）：{detail}");
+        throw new DesktopException("core_control_failed", $"SessionCore 控制请求失败（{(int)response.StatusCode}）：{detail}");
     }
 
     public ValueTask DisposeAsync()

@@ -173,7 +173,7 @@ CLI 仍可用于自动化和诊断：
 .\BackDesk.exe backend show | Out-Host
 ```
 
-`backend.json` 只保存后端选择、endpoint、token 文件路径和模板名，不保存 token 内容。`BACKDESK_BACKEND`、`BACKDESK_CORE_ENDPOINT`、`BACKDESK_CORE_TOKEN`、`BACKDESK_CORE_TOKEN_FILE` 和 `BACKDESK_CORE_TEMPLATE` 可临时覆盖保存的配置；旧 `BACKDESK_DUO_*` 名称暂时仍作为兼容别名读取。
+`backend.json` 只保存后端选择、endpoint、token 文件路径和模板名，不保存 token 内容。`BACKDESK_BACKEND`、`BACKDESK_CORE_ENDPOINT`、`BACKDESK_CORE_TOKEN`、`BACKDESK_CORE_TOKEN_FILE` 和 `BACKDESK_CORE_TEMPLATE` 可临时覆盖保存的配置。`
 
 SessionCore 生命周期也可通过 CLI 管理：
 

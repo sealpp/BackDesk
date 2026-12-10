@@ -28,8 +28,8 @@ internal sealed partial class DesktopHost
     private string? _credentialNotice;
     private LoginAccount? _loginAccount;
     private ExplorerStartupSuppression? _startupSuppression;
-    private DuoAgentClient? _coreClient;
-    private static string CoreAgentId => DuoAgentClient.EffectiveAgentId();
+    private CoreAgentClient? _coreClient;
+    private static string CoreAgentId => CoreAgentClient.EffectiveAgentId();
 
     private void InitializeRuntime()
     {
@@ -91,7 +91,7 @@ internal sealed partial class DesktopHost
 
     private static bool CoreBackendSelected() => BackendSelection.Load().CoreSelected;
 
-    private DuoAgentClient EnsureCoreClient() => _coreClient ??= DuoAgentClient.TryCreate()
+    private CoreAgentClient EnsureCoreClient() => _coreClient ??= CoreAgentClient.TryCreate()
         ?? throw new DesktopException("core_backend_unavailable", "Core 后端未启用。");
 
     private Task<DesktopState> StartCoreBackendDesktopAsync()

@@ -57,9 +57,9 @@ var checks = new (string Name, Func<Task> Run)[]
     ("Credential Manager round-trips an isolated synthetic credential and forgets it", CredentialRoundTrip),
     ("observer resize preserves session settings and follows actual desktop dimensions", ObserverResize),
     ("the upscaling button preserves session state and remembers the local preference", () => OnSta(CheckObserverUpscaling)),
-    ("Duo token configuration fails before any network request", DuoClientChecks.TokenConfiguration),
-    ("Duo token file produces the exact bearer header", DuoClientChecks.TokenFileBearerHeader),
-    ("backend selection persists child and Duo switching with environment overrides", DuoClientChecks.BackendSelectionPersistence),
+    ("core token configuration fails before any network request", CoreClientChecks.TokenConfiguration),
+    ("core token file produces the exact bearer header", CoreClientChecks.TokenFileBearerHeader),
+    ("backend selection persists child and core switching with environment overrides", CoreClientChecks.BackendSelectionPersistence),
     ("backend manager exposes core and mediation operations without probing", () => OnSta(CheckBackendManagerDialog)),
     ("core backend mode hides child-only controls and keeps lifecycle visible", () => OnSta(CheckCoreBackendHostUi)),
     ("SessionCore token generation and hashing reject malformed secrets", CoreCommandChecks.TokenFormatAndHash),
@@ -69,9 +69,9 @@ var checks = new (string Name, Func<Task> Run)[]
     ("core mediation precheck preserves hard prerequisite invariants", CoreCommandChecks.MediationPrecheckInvariants),
     ("repeated core repair rollback preserves the restored payload", CoreCommandChecks.RepairPayloadRestoreIsIdempotent),
     ("core rotate-token uses the control plane without token output", CoreCommandChecks.RotateTokenUsesControlPlaneWithoutTokenOutput),
-    ("Duo diagnostics distinguish disabled, invalid, missing and unreachable configuration", DuoClientChecks.DiagnosticsConfiguration),
-    ("Duo diagnostics probe reports an authenticated control plane", DuoClientChecks.DiagnosticsProbe),
-    ("shared main core agent reattaches without implicit stop", DuoClientChecks.SharedMainAgentReattachesWithoutImplicitStop),
+    ("core diagnostics distinguish disabled, invalid, missing and unreachable configuration", CoreClientChecks.DiagnosticsConfiguration),
+    ("core diagnostics probe reports an authenticated control plane", CoreClientChecks.DiagnosticsProbe),
+    ("shared main core agent reattaches without implicit stop", CoreClientChecks.SharedMainAgentReattachesWithoutImplicitStop),
     ("core input lease is exclusive and reusable after release", CoreInputLeaseExclusive),
     ("core connection secrets are not serialized into desktop state", CoreConnectionSecretsAreNotSerialized),
     ("core startup task command parser handles quoted and spaced executables", CoreStartupTaskCommandParser),
@@ -664,7 +664,7 @@ static void CheckCoreBackendHostUi()
         Require(!Field<TableLayoutPanel>("_empty").Visible, "Core mode kept the startup placeholder over the embedded viewer.");
         using var coreViewer = new RdpControl();
         coreViewer.InitializeHandle();
-        coreViewer.ConfigureCore(new DesktopSettings(), new DuoAgentClient.CoreConnectionInfo("MACHINE\\ViewerTest", "", "viewer-test-secret", 1280, 720));
+        coreViewer.ConfigureCore(new DesktopSettings(), new CoreAgentClient.CoreConnectionInfo("MACHINE\\ViewerTest", "", "viewer-test-secret", 1280, 720));
         Require(coreViewer.SupportsUpscaling, "The Core RDP control did not enable local upscaling support.");
         typeof(DesktopHost).GetField("_coreRdp", hidden)!.SetValue(host, coreViewer);
         if (File.Exists(ViewerSettings.FilePath)) File.Delete(ViewerSettings.FilePath);

@@ -3,10 +3,10 @@ namespace BackDesk.Runtime;
 internal sealed record BackendSettings
 {
     public string Backend { get; init; } = "child";
-    public string? DuoEndpoint { get; init; }
-    public string? DuoTokenFile { get; init; }
-    public string? DuoTemplate { get; init; }
-    public string? DuoCoreBundle { get; init; }
+    public string? CoreEndpoint { get; init; }
+    public string? CoreTokenFile { get; init; }
+    public string? CoreTemplate { get; init; }
+    public string? CoreBundle { get; init; }
 
     internal static string FilePath => Path.Combine(Paths.StateDirectory, "backend.json");
 
@@ -15,7 +15,7 @@ internal sealed record BackendSettings
 
     internal void Save(string? path = null)
     {
-        if (Backend is not ("child" or "core" or "duo")) throw new ArgumentException("Backend must be child or core.");
+        if (Backend is not ("child" or "core")) throw new ArgumentException("Backend must be child or core.");
         Paths.Save(path ?? FilePath, this);
     }
 }
@@ -24,12 +24,11 @@ internal sealed record BackendSelection
 {
     public string Backend { get; init; } = "child";
     public string Source { get; init; } = "default";
-    public string? DuoEndpoint { get; init; }
-    public string? DuoTokenFile { get; init; }
-    public string? DuoTemplate { get; init; }
+    public string? CoreEndpoint { get; init; }
+    public string? CoreTokenFile { get; init; }
+    public string? CoreTemplate { get; init; }
     public string? ConfigurationError { get; init; }
-    public bool DuoSelected => Backend is "core" or "duo";
-    public bool CoreSelected => Backend is "core" or "duo";
+    public bool CoreSelected => Backend is "core";
 
     internal static BackendSelection Load(string? path = null)
     {
@@ -38,7 +37,7 @@ internal sealed record BackendSelection
         var backend = saved.Backend;
         var source = File.Exists(settingsPath) ? "file" : "default";
         string? error = null;
-        if (backend is not ("child" or "core" or "duo"))
+        if (backend is not ("child" or "core"))
         {
             error = "backend.json 中的 backend 必须是 child 或 core。";
             backend = "child";
@@ -48,7 +47,7 @@ internal sealed record BackendSelection
         if (!string.IsNullOrWhiteSpace(environmentBackend))
         {
             var value = environmentBackend.Trim().ToLowerInvariant();
-            if (value is "child" or "core" or "duo")
+            if (value is "child" or "core")
             {
                 backend = value;
                 source = "environment";
@@ -66,15 +65,15 @@ internal sealed record BackendSelection
         {
             Backend = backend,
             Source = source,
-            DuoEndpoint = FirstNonWhiteSpace(CoreEnvironment("ENDPOINT"), saved.DuoEndpoint),
-            DuoTokenFile = FirstNonWhiteSpace(CoreEnvironment("TOKEN_FILE"), saved.DuoTokenFile),
-            DuoTemplate = FirstNonWhiteSpace(CoreEnvironment("TEMPLATE"), saved.DuoTemplate),
+            CoreEndpoint = FirstNonWhiteSpace(CoreEnvironment("ENDPOINT"), saved.CoreEndpoint),
+            CoreTokenFile = FirstNonWhiteSpace(CoreEnvironment("TOKEN_FILE"), saved.CoreTokenFile),
+            CoreTemplate = FirstNonWhiteSpace(CoreEnvironment("TEMPLATE"), saved.CoreTemplate),
             ConfigurationError = error
         };
     }
 
     internal static string? CoreEnvironment(string suffix) =>
-        FirstNonWhiteSpace(Environment.GetEnvironmentVariable("BACKDESK_CORE_" + suffix), Environment.GetEnvironmentVariable("BACKDESK_DUO_" + suffix));
+        Environment.GetEnvironmentVariable("BACKDESK_CORE_" + suffix);
 
     private static string? FirstNonWhiteSpace(params string?[] values) =>
         values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim();

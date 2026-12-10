@@ -94,13 +94,13 @@ internal static class CoreCommand
             (settings with
             {
                 Backend = "core",
-                DuoEndpoint = SessionCoreLayout.ControlUri.ToString(),
-                DuoTokenFile = SessionCoreLayout.UserTokenFile,
-                DuoTemplate = null,
-                DuoCoreBundle = null
+                CoreEndpoint = SessionCoreLayout.ControlUri.ToString(),
+                CoreTokenFile = SessionCoreLayout.UserTokenFile,
+                CoreTemplate = null,
+                CoreBundle = null
             }).Save();
         }
-        else if (operation == "uninstall" && settings.Backend is "core" or "duo")
+        else if (operation == "uninstall" && settings.Backend is "core")
         {
             (settings with { Backend = "child" }).Save();
         }

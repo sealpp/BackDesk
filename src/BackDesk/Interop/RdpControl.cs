@@ -72,14 +72,14 @@ internal sealed class RdpControl : AxHost
         SetRemoteDesktopSize(settings.Width, settings.Height);
     }
 
-    internal void ConnectCore(DesktopSettings settings, DuoAgentClient.CoreConnectionInfo info)
+    internal void ConnectCore(DesktopSettings settings, CoreAgentClient.CoreConnectionInfo info)
     {
         ConfigureCore(settings, info);
         Log.Info("RDP core connect user=" + info.UserName);
         Dispatch.Call(Ocx, "Connect");
     }
 
-    internal void ConfigureCore(DesktopSettings settings, DuoAgentClient.CoreConnectionInfo info)
+    internal void ConfigureCore(DesktopSettings settings, CoreAgentClient.CoreConnectionInfo info)
     {
         ConfigureBase(settings, info.Width, info.Height);
         Dispatch.Set(Ocx, "Domain", info.Domain);

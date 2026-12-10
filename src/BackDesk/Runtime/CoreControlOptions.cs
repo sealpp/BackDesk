@@ -2,7 +2,7 @@ using System.Net;
 
 namespace BackDesk.Runtime;
 
-internal sealed record DuoControlOptions
+internal sealed record CoreControlOptions
 {
     internal bool EndpointConfigured { get; private init; }
     internal Uri? Endpoint { get; private init; }
@@ -12,10 +12,10 @@ internal sealed record DuoControlOptions
     internal string TokenSource { get; private init; } = "missing";
     internal bool HasValidToken => Token is not null && TokenError is null;
 
-    internal static DuoControlOptions Load(BackendSelection? selection = null)
+    internal static CoreControlOptions Load(BackendSelection? selection = null)
     {
         selection ??= BackendSelection.Load();
-        var value = selection.DuoEndpoint;
+        var value = selection.CoreEndpoint;
         Uri? endpoint = null;
         string? endpointError = null;
         if (!string.IsNullOrWhiteSpace(value))
@@ -33,7 +33,7 @@ internal sealed record DuoControlOptions
         {
             token = BackendSelection.CoreEnvironment("TOKEN")?.Trim();
             if (!string.IsNullOrWhiteSpace(token)) tokenSource = "environment";
-            var tokenFile = selection.DuoTokenFile;
+            var tokenFile = selection.CoreTokenFile;
             if (string.IsNullOrWhiteSpace(token) && !string.IsNullOrWhiteSpace(tokenFile))
             {
                 token = File.ReadAllText(tokenFile).Trim();
@@ -43,7 +43,7 @@ internal sealed record DuoControlOptions
             else if (!ValidToken(token)) tokenError = "core 控制令牌必须是 64 个十六进制字符。";
         }
         catch (Exception error) { token = null; tokenError = "无法读取 core 控制令牌：" + error.Message; }
-        return new DuoControlOptions
+        return new CoreControlOptions
         {
             EndpointConfigured = !string.IsNullOrWhiteSpace(value), Endpoint = endpoint, EndpointError = endpointError,
             Token = tokenError is null ? token : null, TokenError = tokenError, TokenSource = tokenSource

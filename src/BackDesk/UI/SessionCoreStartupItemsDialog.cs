@@ -117,7 +117,7 @@ internal sealed class SessionCoreStartupItemsDialog : Form
         SetBusy(true, "正在读取启动项…");
         try
         {
-            await using var client = DuoAgentClient.TryCreate()
+            await using var client = CoreAgentClient.TryCreate()
                 ?? throw new InvalidOperationException("当前后端不是 Core。");
             var snapshot = await client.StartupItemsAsync(CancellationToken.None);
             LoadSnapshot(snapshot);
@@ -145,7 +145,7 @@ internal sealed class SessionCoreStartupItemsDialog : Form
                 SuppressRunOnceStartupEntries = _suppressRunOnce.Checked,
                 AllowedStartupItems = allowed
             };
-            await using var client = DuoAgentClient.TryCreate()
+            await using var client = CoreAgentClient.TryCreate()
                 ?? throw new InvalidOperationException("当前后端不是 Core。");
             var snapshot = await client.SaveStartupItemsAsync(configuration, CancellationToken.None);
             LoadSnapshot(snapshot);
