@@ -35,6 +35,45 @@ internal static class SessionCoreAccounts
         }
     }
 
+    internal static IReadOnlyList<(SessionCoreManagedAccount Account, string Password)> EnsureAll(string stateDirectory)
+    {
+        // Idempotent provisioning: reuse accounts that already have a stored credential,
+        // recreate broken ones (present without a credential), create missing ones. Used by
+        // both install and repair so pool growth applies on upgrade without uninstalling.
+        var provisioned = new List<(SessionCoreManagedAccount Account, string Password)>();
+        var created = new List<SessionCoreManagedAccount>();
+        try
+        {
+            foreach (var name in Names)
+            {
+                var profilePath = Path.Combine(Environment.GetEnvironmentVariable("SystemDrive") + "\\", "Users", name);
+                if (AccountExists(name))
+                {
+                    var account = new SessionCoreManagedAccount(name, SidFor(name), profilePath);
+                    if (File.Exists(SessionCoreCredentialStore.FileFor(stateDirectory, name)))
+                    {
+                        provisioned.Add((account, SessionCoreCredentialStore.Read(stateDirectory, name)));
+                        continue;
+                    }
+                    DeleteAccount(account);
+                }
+                var password = NewPassword();
+                CreateAccount(name, password);
+                var createdAccount = new SessionCoreManagedAccount(name, SidFor(name), profilePath);
+                created.Add(createdAccount);
+                AddToRemoteDesktopUsers(name);
+                SessionCoreCredentialStore.Save(stateDirectory, name, password);
+                provisioned.Add((createdAccount, password));
+            }
+            return provisioned;
+        }
+        catch
+        {
+            foreach (var account in created.AsEnumerable().Reverse()) DeleteAccountBestEffort(account);
+            throw;
+        }
+    }
+
     internal static void DeleteAll(IEnumerable<SessionCoreManagedAccount> accounts)
     {
         var errors = new List<string>();
@@ -50,6 +89,8 @@ internal static class SessionCoreAccounts
     {
         try { DeleteAccount(account); } catch { }
     }
+
+    private static string SidFor(string name) => new NTAccount(name).Translate(typeof(SecurityIdentifier)).Value;
 
     private static bool AccountExists(string name)
     {

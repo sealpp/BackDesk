@@ -35,7 +35,7 @@ internal sealed record SessionCoreInstanceConfiguration
 internal sealed record SessionCoreHostConfiguration
 {
     public int Schema { get; init; } = 1;
-    public int AgentSessionLimit { get; init; } = 2;
+    public int AgentSessionLimit { get; init; } = 4;
     public required SessionCoreInstanceConfiguration[] Instances { get; init; }
 
     internal void Validate()

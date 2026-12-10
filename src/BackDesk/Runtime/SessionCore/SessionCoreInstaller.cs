@@ -110,7 +110,7 @@ internal static class SessionCoreInstaller
                 new("publish-payload", PublishPayload, () => RemoveDirectoryIfOwned(SessionCoreLayout.InstallDirectory)),
                 new("provision-session-accounts",
                     () => provisioned = ProvisionSessionAccounts(),
-                    () => SessionCoreAccounts.DeleteAll(provisioned.Select(value => value.Account))),
+                    () => { }),
                 new("write-machine-registry", WriteMachineRegistry, DeleteMachineRegistry),
                 new("write-control-token", () => SessionCoreTokens.WriteUserTokenFile(SessionCoreLayout.UserTokenFile, ownerSid, token),
                     () => DeleteFileIfExists(SessionCoreLayout.UserTokenFile)),
@@ -198,6 +198,7 @@ internal static class SessionCoreInstaller
                 new("publish-repair-payload", PublishPayload, () => RestorePayloadBackup(SessionCoreLayout.InstallDirectory, backupDirectory, StopServiceBestEffort)),
                 new("update-installation-metadata", () => WriteJson(SessionCoreLayout.MetadataFile, metadata with { Version = BuildInfo.Version }), () => WriteJson(SessionCoreLayout.MetadataFile, metadata)),
                 new("update-machine-registry", WriteMachineRegistry, () => WriteMachineRegistryVersion(originalRegistryVersion)),
+                new("provision-session-accounts", () => ProvisionSessionAccounts(), () => { }),
                 new("start-service", StartAndVerifyService, () => StopServiceBestEffort()),
                 new("restore-original-service-state", () => RestoreInitialSessionCoreState(originallyRunning), () => { })
             };
@@ -304,23 +305,23 @@ internal static class SessionCoreInstaller
 
     private static IReadOnlyList<(SessionCoreManagedAccount Account, string Password)> ProvisionSessionAccounts()
     {
-        var provisioned = SessionCoreAccounts.ProvisionAll();
-        try
+        // Idempotent: existing accounts with stored credentials are reused, so repair/upgrade
+        // extends the pool instead of failing or duplicating. Instance configuration is merged.
+        var provisioned = SessionCoreAccounts.EnsureAll(SessionCoreLayout.MachineStateDirectory);
+        var merged = new List<SessionCoreInstanceConfiguration>();
+        var path = SessionCoreHostConfiguration.PathFor(SessionCoreLayout.MachineStateDirectory);
+        var limit = 0;
+        if (File.Exists(path))
         {
-            var instances = new List<SessionCoreInstanceConfiguration>();
-            foreach (var (account, password) in provisioned)
-            {
-                SessionCoreCredentialStore.Save(SessionCoreLayout.MachineStateDirectory, account.Name, password);
-                instances.Add(new SessionCoreInstanceConfiguration { Name = account.Name, UserName = account.Name, Domain = "." });
-            }
-            new SessionCoreHostConfiguration { Instances = [.. instances] }.Save(SessionCoreLayout.MachineStateDirectory);
-            return provisioned;
+            var existing = SessionCoreHostConfiguration.Load(SessionCoreLayout.MachineStateDirectory);
+            merged.AddRange(existing.Instances);
+            limit = existing.AgentSessionLimit;
         }
-        catch
-        {
-            SessionCoreAccounts.DeleteAll(provisioned.Select(value => value.Account));
-            throw;
-        }
+        foreach (var (account, _) in provisioned)
+            if (!merged.Any(value => string.Equals(value.Name, account.Name, StringComparison.OrdinalIgnoreCase)))
+                merged.Add(new SessionCoreInstanceConfiguration { Name = account.Name, UserName = account.Name, Domain = "." });
+        new SessionCoreHostConfiguration { AgentSessionLimit = Math.Min(16, Math.Max(limit, merged.Count)), Instances = [.. merged] }.Save(SessionCoreLayout.MachineStateDirectory);
+        return provisioned;
     }
 
     private static void WriteMachineRegistry()
