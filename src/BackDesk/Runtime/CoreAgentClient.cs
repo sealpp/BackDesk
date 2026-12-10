@@ -49,7 +49,8 @@ internal sealed class CoreAgentClient : IDesktopClient, IAsyncDisposable
     internal static string EffectiveAgentId(string? agentIdOverride = null)
     {
         if (string.IsNullOrWhiteSpace(agentIdOverride)) agentIdOverride = Environment.GetEnvironmentVariable("BACKDESK_CORE_AGENT_ID");
-        return string.IsNullOrWhiteSpace(agentIdOverride) ? "backdesk-main" : agentIdOverride.Trim();
+        if (!string.IsNullOrWhiteSpace(agentIdOverride)) return agentIdOverride.Trim();
+        return Paths.Channel == "main" ? "backdesk-main" : "backdesk-" + Paths.Channel;
     }
 
     internal static CoreAgentClient? TryCreate(string? agentIdOverride = null)

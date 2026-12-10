@@ -72,6 +72,7 @@ var checks = new (string Name, Func<Task> Run)[]
     ("core diagnostics distinguish disabled, invalid, missing and unreachable configuration", CoreClientChecks.DiagnosticsConfiguration),
     ("core diagnostics probe reports an authenticated control plane", CoreClientChecks.DiagnosticsProbe),
     ("shared main core agent reattaches without implicit stop", CoreClientChecks.SharedMainAgentReattachesWithoutImplicitStop),
+    ("core agent id derives isolation from the channel", CoreClientChecks.ChannelDerivedAgentId),
     ("core input lease is exclusive and reusable after release", CoreInputLeaseExclusive),
     ("core connection secrets are not serialized into desktop state", CoreConnectionSecretsAreNotSerialized),
     ("core startup task command parser handles quoted and spaced executables", CoreStartupTaskCommandParser),

@@ -10,7 +10,7 @@ internal sealed record SessionCoreManagedAccount(string Name, string Sid, string
 
 internal static class SessionCoreAccounts
 {
-    internal static readonly string[] Names = ["BdCoreA", "BdCoreB"];
+    internal static readonly string[] Names = ["BdCoreA", "BdCoreB", "BdCoreC", "BdCoreD"];
 
     internal static IReadOnlyList<(SessionCoreManagedAccount Account, string Password)> ProvisionAll()
     {

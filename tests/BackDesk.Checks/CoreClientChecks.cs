@@ -178,6 +178,7 @@ internal static class CoreClientChecks
         {
             var port = ((IPEndPoint)listener.LocalEndpoint).Port;
             using var environment = new EnvironmentScope("http://127.0.0.1:" + port + "/", Token, null);
+        Environment.SetEnvironmentVariable("BACKDESK_CORE_AGENT_ID", "backdesk-main");
             var first = CoreAgentClient.TryCreate() ?? throw new InvalidOperationException("The loopback core backend was not selected.");
             var firstState = await first.StartAsync(CancellationToken.None);
             Require(firstState.AgentId == "backdesk-main" && firstState.Backend == "core", "The default core client did not use the shared main agent.");
@@ -313,5 +314,27 @@ internal static class CoreClientChecks
             Environment.SetEnvironmentVariable("BACKDESK_CORE_TOKEN_FILE", tokenFile);
             Environment.SetEnvironmentVariable("BACKDESK_CORE_AGENT_ID", coreAgentId);
         }
+    }
+    internal static Task ChannelDerivedAgentId()
+    {
+        var previous = Environment.GetEnvironmentVariable("BACKDESK_CORE_AGENT_ID");
+        var previousChannel = Paths.Channel;
+        try
+        {
+            Environment.SetEnvironmentVariable("BACKDESK_CORE_AGENT_ID", null);
+            Paths.SetChannel("main");
+            Require(CoreAgentClient.EffectiveAgentId() == "backdesk-main", "The main channel did not keep the shared main agent id.");
+            Require(CoreAgentClient.EffectiveAgentId("  explicit-id  ") == "explicit-id", "An explicit agent id override was not honored.");
+            Paths.SetChannel("paralleltest");
+            Require(CoreAgentClient.EffectiveAgentId() == "backdesk-paralleltest", "A non-main channel did not derive an isolated agent id.");
+            Environment.SetEnvironmentVariable("BACKDESK_CORE_AGENT_ID", "env-wins");
+            Require(CoreAgentClient.EffectiveAgentId() == "env-wins", "The environment override did not win over the channel default.");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("BACKDESK_CORE_AGENT_ID", previous);
+            Paths.SetChannel(previousChannel);
+        }
+        return Task.CompletedTask;
     }
 }
