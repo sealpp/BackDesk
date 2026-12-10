@@ -26,6 +26,7 @@ internal sealed partial class DesktopHost : Form
     private readonly NotifyIcon _tray;
     private readonly ToolTip _tips = new() { InitialDelay = 350, AutoPopDelay = 5000 };
     private readonly System.Windows.Forms.Timer _watch = new() { Interval = 2000 };
+    private readonly AgentSidebar _sidebar = new() { Visible = false };
     private RdpControl? _rdp;
     private RdpControl? _coreRdp;
     private TaskCompletionSource? _coreLoggedIn;
@@ -72,6 +73,14 @@ internal sealed partial class DesktopHost : Form
 
         var canvasFrame = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 0) };
         canvasFrame.Controls.Add(_viewport);
+        var sidebarFrame = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 0, 0), Margin = Padding.Empty };
+        sidebarFrame.Controls.Add(_sidebar);
+        var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, Padding = Padding.Empty };
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 236));
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        shell.Controls.Add(sidebarFrame, 0, 0);
+        shell.Controls.Add(canvasFrame, 1, 0);
         _viewport.Resize += (_, _) => LayoutRdp();
         _empty.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         _empty.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
@@ -103,7 +112,17 @@ internal sealed partial class DesktopHost : Form
         _tips.SetToolTip(_diagnostics, "查看诊断");
         footerActions.Controls.Add(_modeLabel, 0, 0); footerActions.Controls.Add(_diagnostics, 1, 0);
         footer.Controls.Add(_dot, 0, 0); footer.Controls.Add(_statusLabel, 1, 0); footer.Controls.Add(footerActions, 2, 0);
-        root.Controls.Add(toolbar, 0, 0); root.Controls.Add(canvasFrame, 0, 1); root.Controls.Add(footer, 0, 2);
+        root.Controls.Add(toolbar, 0, 0); root.Controls.Add(shell, 0, 1); root.Controls.Add(footer, 0, 2);
+        var coreLayout = BackendSelection.Load().CoreSelected;
+        shell.ColumnStyles[0].Width = coreLayout ? 236 : 0;
+        sidebarFrame.Visible = coreLayout;
+        _sidebar.Visible = coreLayout;
+        _sidebar.SelectionChanged += id =>
+        {
+            if (id is null || string.Equals(id, _selectedAgentId, StringComparison.Ordinal)) return;
+            _selectedAgentId = id;
+            OnMonitorChanged();
+        };
         Controls.Add(root);
 
         var menu = new ContextMenuStrip();
@@ -141,6 +160,7 @@ internal sealed partial class DesktopHost : Form
     private void UpdateVisibleState()
     {
         bool shown = Visible && WindowState != FormWindowState.Minimized;
+        if (_monitor is not null) _monitor.CapturesEnabled = shown;
         bool viewOnly = !shown || _state.ViewOnly;
         bool coreReady = _state.Backend == "core" && _state.Ready;
         _rdp?.SetInput(!viewOnly);
@@ -262,7 +282,7 @@ internal sealed partial class DesktopHost : Form
         bool viewOnly = !_state.ViewOnly;
         if (_state.Backend == "core" && !viewOnly)
         {
-            var lease = CoreInputLease.TryAcquire(CoreAgentId);
+            var lease = CoreInputLease.TryAcquire(_selectedAgentId ?? CoreAgentId);
             if (lease is null)
             {
                 MessageBox.Show(this, "AI 正在操作 Core 桌面。请等待当前操作完成后再接管。", "BackDesk", MessageBoxButtons.OK, MessageBoxIcon.Information);

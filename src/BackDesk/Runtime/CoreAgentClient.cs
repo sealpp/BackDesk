@@ -16,7 +16,7 @@ namespace BackDesk.Runtime;
 /// </summary>
 internal sealed class CoreAgentClient : IDesktopClient, IAsyncDisposable
 {
-    private sealed record Snapshot(string AgentId, string InstanceName, Guid Attempt,
+    internal sealed record Snapshot(string AgentId, string InstanceName, Guid Attempt,
         string TransportGeneration, uint? SessionId, int Phase, string? Failure,
         string? UserName, string? Domain, string? Password, int Width, int Height);
 
@@ -67,6 +67,36 @@ internal sealed class CoreAgentClient : IDesktopClient, IAsyncDisposable
         }
         return new CoreAgentClient(options.Endpoint, selection.CoreTemplate,
             options.HasValidToken ? options.Token : null, null, options.TokenError, agentIdOverride);
+    }
+
+    internal static async Task<Snapshot[]> ListAsync(CancellationToken cancel)
+    {
+        await using var probe = TryCreate();
+        if (probe is null) return [];
+        probe.RequireValidConfiguration();
+        var response = await probe.http.GetAsync("api/agents", cancel).ConfigureAwait(false);
+        await EnsureSuccessAsync(response, cancel).ConfigureAwait(false);
+        return await response.Content.ReadFromJsonAsync<Snapshot[]>(Paths.Json, cancel).ConfigureAwait(false) ?? [];
+    }
+
+    internal async Task<byte[]?> CaptureAsync(CancellationToken cancel)
+    {
+        RequireValidConfiguration();
+        await StatusAsync(cancel).ConfigureAwait(false);
+        if (snapshot is null || snapshot.Phase != 6) return null;
+        await EnsureInitializedAsync(cancel).ConfigureAwait(false);
+        var result = await CallAsync("get_desktop_state", new JsonObject(), cancel).ConfigureAwait(false);
+        if (result["content"] is not JsonArray content) return null;
+        foreach (var item in content)
+        {
+            if (item is not JsonObject entry) continue;
+            if (!string.Equals(entry["type"]?.GetValue<string>(), "image", StringComparison.Ordinal)) continue;
+            var data = entry["data"]?.GetValue<string>();
+            if (string.IsNullOrEmpty(data)) continue;
+            try { return Convert.FromBase64String(data); }
+            catch (FormatException) { return null; }
+        }
+        return null;
     }
 
     private void RequireValidConfiguration()
