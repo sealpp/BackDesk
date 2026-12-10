@@ -180,6 +180,7 @@ class ViewerBroker
         setsockopt(client, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
         clientSocket.store(client);
         std::vector<uint8_t> previousFrame;
+        uint32_t previousWidth = 0, previousHeight = 0, previousStride = 0;
         uint64_t frameId = 0;
         bool authenticated = Handshake(client);
         std::atomic<bool> inputOpen{authenticated};
@@ -194,8 +195,8 @@ class ViewerBroker
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 continue;
             }
-            if (!SendFrame(client, previousFrame, frameId)) break;
-            nextFrame = now + std::chrono::milliseconds(100);
+            if (!SendFrame(client, previousFrame, previousWidth, previousHeight, previousStride, frameId)) break;
+            nextFrame = now + std::chrono::milliseconds(33);
         }
         inputOpen.store(false);
         shutdown(client, SD_BOTH);
@@ -269,7 +270,8 @@ class ViewerBroker
         }
     }
 
-    bool SendFrame(SOCKET client, std::vector<uint8_t>& previousFrame, uint64_t& frameId)
+    bool SendFrame(SOCKET client, std::vector<uint8_t>& previousFrame, uint32_t& previousWidth, uint32_t& previousHeight,
+                   uint32_t& previousStride, uint64_t& frameId)
     {
         if (context == nullptr || context->update == nullptr || context->gdi == nullptr) return true;
         std::vector<uint8_t> frame;
@@ -289,19 +291,72 @@ class ViewerBroker
             }
         }
         rdp_update_unlock(context->update);
-        if (frame.empty() || frame == previousFrame) return true;
-        std::vector<uint8_t> header;
-        header.reserve(32);
-        header.push_back('B'); header.push_back('D'); header.push_back('F'); header.push_back('R');
-        append_le32(header, 1);
-        append_le32(header, width);
-        append_le32(header, height);
-        append_le32(header, stride);
-        append_le32(header, static_cast<uint32_t>(frame.size()));
-        append_le64(header, ++frameId);
-        if (!send_all(client, header.data(), header.size())) return false;
-        if (!send_all(client, frame.data(), frame.size())) return false;
+        if (frame.empty()) return true;
+
+        const bool fullFrame = previousFrame.size() != frame.size() || previousWidth != width || previousHeight != height ||
+                               previousStride != stride;
+        if (fullFrame)
+        {
+            std::vector<uint8_t> header;
+            header.reserve(32);
+            header.push_back('B'); header.push_back('D'); header.push_back('F'); header.push_back('R');
+            append_le32(header, 1);
+            append_le32(header, width);
+            append_le32(header, height);
+            append_le32(header, stride);
+            append_le32(header, static_cast<uint32_t>(frame.size()));
+            append_le64(header, ++frameId);
+            if (!send_all(client, header.data(), header.size())) return false;
+            if (!send_all(client, frame.data(), frame.size())) return false;
+        }
+        else
+        {
+            constexpr uint32_t tileSize = 64;
+            uint64_t dirtyFrameId = 0;
+            std::vector<uint8_t> tilePayload;
+            for (uint32_t y = 0; y < height; y += tileSize)
+            {
+                const uint32_t tileHeight = std::min(tileSize, height - y);
+                for (uint32_t x = 0; x < width; x += tileSize)
+                {
+                    const uint32_t tileWidth = std::min(tileSize, width - x);
+                    const size_t rowBytes = static_cast<size_t>(tileWidth) * 4;
+                    bool dirty = false;
+                    for (uint32_t row = 0; row < tileHeight && !dirty; row++)
+                    {
+                        const size_t offset = static_cast<size_t>(y + row) * stride + static_cast<size_t>(x) * 4;
+                        dirty = memcmp(frame.data() + offset, previousFrame.data() + offset, rowBytes) != 0;
+                    }
+                    if (!dirty) continue;
+                    if (dirtyFrameId == 0) dirtyFrameId = ++frameId;
+                    tilePayload.assign(rowBytes * tileHeight, 0);
+                    for (uint32_t row = 0; row < tileHeight; row++)
+                    {
+                        const size_t sourceOffset = static_cast<size_t>(y + row) * stride + static_cast<size_t>(x) * 4;
+                        memcpy(tilePayload.data() + static_cast<size_t>(row) * rowBytes, frame.data() + sourceOffset, rowBytes);
+                    }
+                    std::vector<uint8_t> header;
+                    header.reserve(48);
+                    header.push_back('B'); header.push_back('D'); header.push_back('F'); header.push_back('R');
+                    append_le32(header, 2);
+                    append_le32(header, width);
+                    append_le32(header, height);
+                    append_le32(header, x);
+                    append_le32(header, y);
+                    append_le32(header, tileWidth);
+                    append_le32(header, tileHeight);
+                    append_le32(header, static_cast<uint32_t>(rowBytes));
+                    append_le32(header, static_cast<uint32_t>(tilePayload.size()));
+                    append_le64(header, dirtyFrameId);
+                    if (!send_all(client, header.data(), header.size())) return false;
+                    if (!send_all(client, tilePayload.data(), tilePayload.size())) return false;
+                }
+            }
+        }
         previousFrame = std::move(frame);
+        previousWidth = width;
+        previousHeight = height;
+        previousStride = stride;
         return true;
     }
 };

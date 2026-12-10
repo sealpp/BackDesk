@@ -146,6 +146,27 @@ static void CheckCoreViewerFrameReuse()
         network.Write(payload, 0, payload.Length);
     }
 
+    void WriteTile(byte fill, uint frameId)
+    {
+        const uint desktopWidth = 4, desktopHeight = 2, x = 1, y = 0, width = 2, height = 1, stride = width * 4;
+        var payload = new byte[stride * height];
+        Array.Fill(payload, fill);
+        var header = new byte[48];
+        header[0] = (byte)'B'; header[1] = (byte)'D'; header[2] = (byte)'F'; header[3] = (byte)'R';
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4, 4), 2);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(8, 4), desktopWidth);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(12, 4), desktopHeight);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(16, 4), x);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(20, 4), y);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(24, 4), width);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(28, 4), height);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(32, 4), stride);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(36, 4), (uint)payload.Length);
+        BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(40, 8), frameId);
+        network.Write(header, 0, header.Length);
+        network.Write(payload, 0, payload.Length);
+    }
+
     void Pump(int count)
     {
         for (var index = 0; index < count; index++)
@@ -160,10 +181,12 @@ static void CheckCoreViewerFrameReuse()
     Require(viewer.RemoteDesktopSize == new Size(4, 2), "Core viewer did not publish the first synthetic frame.");
     var hidden = BindingFlags.Instance | BindingFlags.NonPublic;
     var first = typeof(CoreViewerControl).GetField("frame", hidden)!.GetValue(viewer);
-    WriteFrame(240, 2);
+    WriteTile(240, 2);
     Pump(30);
     var second = typeof(CoreViewerControl).GetField("frame", hidden)!.GetValue(viewer);
-    Require(first is not null && ReferenceEquals(first, second), "Core viewer allocated a new bitmap for a same-sized frame.");
+    Require(first is not null && ReferenceEquals(first, second), "Core viewer allocated a new bitmap for a same-sized frame tile.");
+    Require(second is Bitmap bitmap && bitmap.GetPixel(1, 0).R == 240 && bitmap.GetPixel(3, 1).R == 20,
+        "Core viewer did not apply a synthetic incremental tile inside the existing frame.");
     viewer.Disconnect();
     listener.Stop();
 }

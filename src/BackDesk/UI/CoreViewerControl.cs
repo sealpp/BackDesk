@@ -101,18 +101,37 @@ internal sealed class CoreViewerControl : Control
                 var header = ReadExact(network, 32);
                 if (header[0] != 'B' || header[1] != 'D' || header[2] != 'F' || header[3] != 'R') throw new IOException("Core viewer frame magic mismatch.");
                 var version = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(4, 4));
-                var width = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(8, 4));
-                var height = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(12, 4));
-                var sourceStride = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(16, 4));
-                var payloadLength = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(20, 4));
-                if (version != 1 || width == 0 || width > 8192 || height == 0 || height > 8192 || sourceStride < width * 4 ||
-                    payloadLength != sourceStride * height || payloadLength > 128u * 1024u * 1024u)
+                var desktopWidth = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(8, 4));
+                var desktopHeight = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(12, 4));
+                uint x = 0, y = 0, width = desktopWidth, height = desktopHeight;
+                uint sourceStride, payloadLength;
+                if (version == 1)
+                {
+                    sourceStride = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(16, 4));
+                    payloadLength = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(20, 4));
+                }
+                else if (version == 2)
+                {
+                    x = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(16, 4));
+                    y = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(20, 4));
+                    width = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(24, 4));
+                    height = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(28, 4));
+                    var tail = ReadExact(network, 16);
+                    sourceStride = BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(0, 4));
+                    payloadLength = BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(4, 4));
+                }
+                else throw new IOException("Core viewer frame version is unsupported.");
+                if (desktopWidth == 0 || desktopWidth > 8192 || desktopHeight == 0 || desktopHeight > 8192 || width == 0 || height == 0 ||
+                    x >= desktopWidth || y >= desktopHeight || width > desktopWidth - x || height > desktopHeight - y ||
+                    sourceStride < width * 4 || payloadLength != sourceStride * height || payloadLength > 128u * 1024u * 1024u)
                     throw new IOException("Core viewer frame is invalid.");
                 var length = checked((int)payloadLength);
                 if (payloadBuffer.Length < length) payloadBuffer = new byte[length];
                 ReadExact(network, payloadBuffer, length);
                 if (stopping) break;
-                StoreFrame(payloadBuffer, checked((int)width), checked((int)height), checked((int)sourceStride));
+                if (version == 1) StoreFrame(payloadBuffer, checked((int)width), checked((int)height), checked((int)sourceStride));
+                else StoreFrameRect(payloadBuffer, checked((int)desktopWidth), checked((int)desktopHeight), checked((int)x), checked((int)y),
+                    checked((int)width), checked((int)height), checked((int)sourceStride));
                 if (Interlocked.Exchange(ref frameNoticeQueued, 1) == 0)
                 {
                     try { BeginInvoke(PublishLatestFrame); }
@@ -167,6 +186,32 @@ internal sealed class CoreViewerControl : Control
                     {
                         var src = source + (long)y * sourceStride;
                         var dst = (byte*)data.Scan0 + (long)y * data.Stride;
+                        Buffer.MemoryCopy(src, dst, width * 4L, width * 4L);
+                    }
+                }
+            }
+            finally { frame.UnlockBits(data); }
+        }
+    }
+
+    private unsafe void StoreFrameRect(byte[] payload, int desktopWidth, int desktopHeight, int x, int y, int width, int height, int sourceStride)
+    {
+        lock (frameGate)
+        {
+            if (frame is null || frame.Width != desktopWidth || frame.Height != desktopHeight)
+            {
+                frame?.Dispose();
+                frame = new Bitmap(desktopWidth, desktopHeight, PixelFormat.Format32bppRgb);
+            }
+            var data = frame.LockBits(new Rectangle(x, y, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb);
+            try
+            {
+                fixed (byte* source = payload)
+                {
+                    for (var row = 0; row < height; row++)
+                    {
+                        var src = source + (long)row * sourceStride;
+                        var dst = (byte*)data.Scan0 + (long)row * data.Stride;
                         Buffer.MemoryCopy(src, dst, width * 4L, width * 4L);
                     }
                 }
