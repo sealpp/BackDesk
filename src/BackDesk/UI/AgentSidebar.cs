@@ -9,9 +9,9 @@ namespace BackDesk.UI;
 /// </summary>
 internal sealed class AgentSidebar : Control
 {
-    private const int CardHeight = 148;
     private const int CardPadding = 10;
     private const int CardGap = 8;
+    private const int HeaderHeight = 26;
 
     private readonly Dictionary<string, Image> images = new(StringComparer.Ordinal);
     private readonly Dictionary<string, byte[]> imageSources = new(StringComparer.Ordinal);
@@ -29,6 +29,7 @@ internal sealed class AgentSidebar : Control
         Width = 228;
         Dock = DockStyle.Fill;
         Cursor = Cursors.Hand;
+        AutoScroll = true;
     }
 
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
@@ -47,6 +48,7 @@ internal sealed class AgentSidebar : Control
     {
         entries = value;
         serviceReachable = reachable;
+        AutoScrollMinSize = new Size(0, CardPadding + HeaderHeight + value.Length * (CardHeight() + CardGap) + CardPadding);
         if (selected is not null && value.All(entry => entry.AgentId != selected))
             SelectionChanged?.Invoke(null);
         var live = new HashSet<string>(value.Select(entry => entry.AgentId), StringComparer.Ordinal);
@@ -79,10 +81,19 @@ internal sealed class AgentSidebar : Control
         }
     }
 
+    private int CardHeight()
+    {
+        var width = ClientSize.Width - CardPadding * 2;
+        var thumb = (int)((width - 16) * 9 / 16.0);
+        // top padding + thumbnail + gap + id row + badge row + instance row + bottom padding
+        return 8 + thumb + 5 + 20 + 20 + 20 + 8;
+    }
+
     private Rectangle CardBounds(int index)
     {
         var width = ClientSize.Width - CardPadding * 2;
-        return new Rectangle(CardPadding, CardPadding + index * (CardHeight + CardGap), width, CardHeight);
+        var height = CardHeight();
+        return new Rectangle(CardPadding, CardPadding + HeaderHeight + index * (height + CardGap) + AutoScrollPosition.Y, width, height);
     }
 
     private string? HitTest(Point point)
@@ -108,6 +119,12 @@ internal sealed class AgentSidebar : Control
         Invalidate();
     }
 
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        Invalidate();
+    }
+
     protected override void OnMouseClick(MouseEventArgs e)
     {
         base.OnMouseClick(e);
@@ -118,6 +135,7 @@ internal sealed class AgentSidebar : Control
 
     internal static (string Text, Color Color) PhaseBadge(int phase) => phase switch
     {
+        -1 => ("未启动", Theme.Muted),
         6 => ("运行中", Theme.Green),
         2 or 3 or 5 => ("启动中", Theme.Blue),
         10 => ("停止中", Theme.Muted),
@@ -133,7 +151,7 @@ internal sealed class AgentSidebar : Control
         using var titleFont = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
         using var smallFont = new Font("Microsoft YaHei UI", 8f);
         using var idFont = new Font("Consolas", 8.5f);
-        var top = CardPadding - 2;
+        var top = CardPadding - 2 + AutoScrollPosition.Y;
         using (var headerBrush = new SolidBrush(Theme.Muted))
             graphics.DrawString(serviceReachable ? "桌面现场" : "服务不可达", titleFont, headerBrush, CardPadding, top);
         if (!serviceReachable)
@@ -146,7 +164,7 @@ internal sealed class AgentSidebar : Control
         {
             using var brush = new SolidBrush(Theme.Muted);
             var hint = "暂无桌面现场\n\nAI 客户端通过 MCP\n启动桌面后会自动\n出现在这里。";
-            graphics.DrawString(hint, smallFont, brush, new RectangleF(CardPadding, top + 24, ClientSize.Width - CardPadding * 2, 130));
+            graphics.DrawString(hint, smallFont, brush, new RectangleF(CardPadding, top + HeaderHeight + 8, ClientSize.Width - CardPadding * 2, 130));
             return;
         }
         for (var i = 0; i < entries.Length; i++)
@@ -189,12 +207,12 @@ internal sealed class AgentSidebar : Control
                 graphics.DrawString(short_id, idFont, brush, bounds.X + 8, textTop);
             var badge2 = PhaseBadge(entry.Phase);
             using (var dotBrush = new SolidBrush(badge2.Color))
-                graphics.FillEllipse(dotBrush, bounds.X + 8, textTop + 22, 8, 8);
+                graphics.FillEllipse(dotBrush, bounds.X + 8, textTop + 26, 8, 8);
             using (var brush = new SolidBrush(entry.Phase == 11 ? Theme.Red : Theme.Muted))
-                graphics.DrawString(badge2.Text + (entry.SessionId is uint id ? " · 会话 " + id : ""), smallFont, brush, bounds.X + 22, textTop + 18);
+                graphics.DrawString(badge2.Text + (entry.SessionId is uint id ? " · 会话 " + id : ""), smallFont, brush, bounds.X + 22, textTop + 21);
             if (!string.IsNullOrEmpty(entry.InstanceName))
                 using (var brush = new SolidBrush(Theme.Muted))
-                    graphics.DrawString(entry.InstanceName, smallFont, brush, bounds.X + 8, textTop + 36);
+                    graphics.DrawString(entry.InstanceName, smallFont, brush, bounds.X + 8, textTop + 41);
         }
     }
 
