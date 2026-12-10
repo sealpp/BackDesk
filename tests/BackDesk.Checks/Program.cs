@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Drawing;
 using System.Reflection;
@@ -71,6 +74,7 @@ var checks = new (string Name, Func<Task> Run)[]
     ("shared main core agent reattaches without implicit stop", DuoClientChecks.SharedMainAgentReattachesWithoutImplicitStop),
     ("core input lease is exclusive and reusable after release", CoreInputLeaseExclusive),
     ("core viewer key is not serialized into desktop state", CoreViewerKeyIsNotSerialized),
+    ("core viewer reuses same-sized frame storage", () => OnSta(CheckCoreViewerFrameReuse)),
     ("core startup task command parser handles quoted and spaced executables", CoreStartupTaskCommandParser),
     ("core startup configuration normalizes allowed target ids", CoreStartupConfigurationNormalization)
 };
@@ -101,6 +105,67 @@ static Task CoreViewerKeyIsNotSerialized()
     Require(!json.Contains("sensitive-viewer-key", StringComparison.Ordinal) && !json.Contains("coreViewerKey", StringComparison.Ordinal),
         "The Core viewer key leaked into serialized desktop state.");
     return Task.CompletedTask;
+}
+
+
+static void CheckCoreViewerFrameReuse()
+{
+    var listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    using var viewer = new CoreViewerControl();
+    _ = viewer.Handle;
+    var key = "viewer-test-key-0000000000000000";
+    viewer.Connect(((IPEndPoint)listener.LocalEndpoint).Port, key);
+    using var server = listener.AcceptTcpClient();
+    using var network = server.GetStream();
+    var greeting = new List<byte>();
+    while (!greeting.Contains((byte)'\n'))
+    {
+        var value = network.ReadByte();
+        if (value < 0) throw new EndOfStreamException();
+        greeting.Add((byte)value);
+    }
+    Require(Encoding.ASCII.GetString(greeting.ToArray()) == "BDVIEW1 " + key + "\n", "Core viewer greeting did not use the expected key.");
+    var ok = Encoding.ASCII.GetBytes("BDOK1\n");
+    network.Write(ok, 0, ok.Length);
+
+    void WriteFrame(byte fill, uint frameId)
+    {
+        const uint width = 4, height = 2, stride = width * 4;
+        var payload = new byte[stride * height];
+        Array.Fill(payload, fill);
+        var header = new byte[32];
+        header[0] = (byte)'B'; header[1] = (byte)'D'; header[2] = (byte)'F'; header[3] = (byte)'R';
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4, 4), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(8, 4), width);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(12, 4), height);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(16, 4), stride);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(20, 4), (uint)payload.Length);
+        BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(24, 8), frameId);
+        network.Write(header, 0, header.Length);
+        network.Write(payload, 0, payload.Length);
+    }
+
+    void Pump(int count)
+    {
+        for (var index = 0; index < count; index++)
+        {
+            Application.DoEvents();
+            Thread.Sleep(5);
+        }
+    }
+
+    WriteFrame(20, 1);
+    Pump(30);
+    Require(viewer.RemoteDesktopSize == new Size(4, 2), "Core viewer did not publish the first synthetic frame.");
+    var hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+    var first = typeof(CoreViewerControl).GetField("frame", hidden)!.GetValue(viewer);
+    WriteFrame(240, 2);
+    Pump(30);
+    var second = typeof(CoreViewerControl).GetField("frame", hidden)!.GetValue(viewer);
+    Require(first is not null && ReferenceEquals(first, second), "Core viewer allocated a new bitmap for a same-sized frame.");
+    viewer.Disconnect();
+    listener.Stop();
 }
 
 

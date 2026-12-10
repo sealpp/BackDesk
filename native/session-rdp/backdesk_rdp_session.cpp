@@ -179,39 +179,71 @@ class ViewerBroker
         int noDelay = 1;
         setsockopt(client, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
         clientSocket.store(client);
-        std::vector<uint8_t> pendingInput;
         std::vector<uint8_t> previousFrame;
         uint64_t frameId = 0;
         bool authenticated = Handshake(client);
+        std::atomic<bool> inputOpen{authenticated};
+        std::thread inputWorker;
+        if (authenticated) inputWorker = std::thread([this, client, &inputOpen] { ReadInput(client, inputOpen); });
         auto nextFrame = std::chrono::steady_clock::now();
-        while (authenticated && !stopping)
+        while (authenticated && !stopping && inputOpen.load())
         {
             const auto now = std::chrono::steady_clock::now();
-            if (now >= nextFrame)
+            if (now < nextFrame)
             {
-                if (!SendFrame(client, previousFrame, frameId)) break;
-                nextFrame = now + std::chrono::milliseconds(100);
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
             }
-            if (!WaitReadable(client, 10)) continue;
+            if (!SendFrame(client, previousFrame, frameId)) break;
+            nextFrame = now + std::chrono::milliseconds(100);
+        }
+        inputOpen.store(false);
+        shutdown(client, SD_BOTH);
+        if (inputWorker.joinable()) inputWorker.join();
+        if (clientSocket.exchange(INVALID_SOCKET) == client)
+        {
+            closesocket(client);
+        }
+    }
+
+    static bool MouseInput(const uint8_t* message)
+    {
+        return read_le32(message + 4) == 1;
+    }
+
+    static bool MoveOnlyInput(const uint8_t* message)
+    {
+        constexpr uint32_t moveFlag = 0x0800;
+        return MouseInput(message) && read_le32(message + 8) == moveFlag;
+    }
+
+    void ReadInput(SOCKET client, std::atomic<bool>& inputOpen)
+    {
+        std::vector<uint8_t> pendingInput;
+        while (!stopping)
+        {
             uint8_t input[4096];
             const int received = recv(client, reinterpret_cast<char*>(input), sizeof(input), 0);
             if (received <= 0) break;
             pendingInput.insert(pendingInput.end(), input, input + received);
-            while (pendingInput.size() >= 24)
+            size_t processed = 0;
+            bool valid = true;
+            while (valid && processed + 24 <= pendingInput.size())
             {
-                if (!ProcessInput(pendingInput.data()))
+                const uint8_t* message = pendingInput.data() + processed;
+                if (MoveOnlyInput(message) && processed + 48 <= pendingInput.size() && MouseInput(message + 24))
                 {
-                    authenticated = false;
-                    break;
+                    processed += 24;
+                    continue;
                 }
-                pendingInput.erase(pendingInput.begin(), pendingInput.begin() + 24);
+                valid = ProcessInput(message);
+                processed += 24;
             }
+            if (processed != 0) pendingInput.erase(pendingInput.begin(), pendingInput.begin() + static_cast<std::ptrdiff_t>(processed));
+            if (!valid) break;
         }
-        if (clientSocket.exchange(INVALID_SOCKET) == client)
-        {
-            shutdown(client, SD_BOTH);
-            closesocket(client);
-        }
+        inputOpen.store(false);
+        shutdown(client, SD_BOTH);
     }
 
     bool ProcessInput(const uint8_t* message)

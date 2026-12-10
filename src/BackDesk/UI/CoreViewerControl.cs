@@ -27,6 +27,7 @@ internal sealed class CoreViewerControl : Control
     private volatile bool stopping;
     private volatile bool inputEnabled;
     private Bitmap? frame;
+    private int frameNoticeQueued;
     private bool disconnectNotified;
 
     internal event Action? RemoteDesktopSizeChanged;
@@ -88,7 +89,7 @@ internal sealed class CoreViewerControl : Control
 
     private void ReadLoop(TcpClient connection, NetworkStream network, string key)
     {
-        Bitmap? pending = null;
+        var payloadBuffer = Array.Empty<byte>();
         try
         {
             var greeting = Encoding.ASCII.GetBytes("BDVIEW1 " + key + "\n");
@@ -107,13 +108,16 @@ internal sealed class CoreViewerControl : Control
                 if (version != 1 || width == 0 || width > 8192 || height == 0 || height > 8192 || sourceStride < width * 4 ||
                     payloadLength != sourceStride * height || payloadLength > 128u * 1024u * 1024u)
                     throw new IOException("Core viewer frame is invalid.");
-                var payload = ReadExact(network, checked((int)payloadLength));
-                pending = DecodeFrame(payload, checked((int)width), checked((int)height), checked((int)sourceStride));
-                var bitmap = pending;
-                pending = null;
-                if (stopping) { bitmap.Dispose(); break; }
-                try { BeginInvoke(() => PublishFrame(bitmap, checked((int)width), checked((int)height))); }
-                catch (InvalidOperationException) { bitmap.Dispose(); break; }
+                var length = checked((int)payloadLength);
+                if (payloadBuffer.Length < length) payloadBuffer = new byte[length];
+                ReadExact(network, payloadBuffer, length);
+                if (stopping) break;
+                StoreFrame(payloadBuffer, checked((int)width), checked((int)height), checked((int)sourceStride));
+                if (Interlocked.Exchange(ref frameNoticeQueued, 1) == 0)
+                {
+                    try { BeginInvoke(PublishLatestFrame); }
+                    catch (InvalidOperationException) { break; }
+                }
             }
         }
         catch (IOException) { }
@@ -122,7 +126,6 @@ internal sealed class CoreViewerControl : Control
         catch (InvalidOperationException) { }
         finally
         {
-            pending?.Dispose();
             try { connection.Close(); } catch { }
             NotifyDisconnected();
         }
@@ -131,6 +134,12 @@ internal sealed class CoreViewerControl : Control
     private static byte[] ReadExact(NetworkStream network, int length)
     {
         var output = new byte[length];
+        ReadExact(network, output, length);
+        return output;
+    }
+
+    private static void ReadExact(NetworkStream network, byte[] output, int length)
+    {
         var offset = 0;
         while (offset < length)
         {
@@ -138,39 +147,45 @@ internal sealed class CoreViewerControl : Control
             if (read <= 0) throw new EndOfStreamException();
             offset += read;
         }
-        return output;
     }
 
-    private static unsafe Bitmap DecodeFrame(byte[] payload, int width, int height, int sourceStride)
+    private unsafe void StoreFrame(byte[] payload, int width, int height, int sourceStride)
     {
-        var bitmap = new Bitmap(width, height, PixelFormat.Format32bppRgb);
-        var data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb);
-        try
-        {
-            fixed (byte* source = payload)
-            {
-                for (var y = 0; y < height; y++)
-                {
-                    var src = source + (long)y * sourceStride;
-                    var dst = (byte*)data.Scan0 + (long)y * data.Stride;
-                    Buffer.MemoryCopy(src, dst, width * 4L, width * 4L);
-                }
-            }
-        }
-        finally { bitmap.UnlockBits(data); }
-        return bitmap;
-    }
-
-    private void PublishFrame(Bitmap bitmap, int width, int height)
-    {
-        if (IsDisposed || stopping) { bitmap.Dispose(); return; }
         lock (frameGate)
         {
-            frame?.Dispose();
-            frame = bitmap;
+            if (frame is null || frame.Width != width || frame.Height != height)
+            {
+                frame?.Dispose();
+                frame = new Bitmap(width, height, PixelFormat.Format32bppRgb);
+            }
+            var data = frame.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb);
+            try
+            {
+                fixed (byte* source = payload)
+                {
+                    for (var y = 0; y < height; y++)
+                    {
+                        var src = source + (long)y * sourceStride;
+                        var dst = (byte*)data.Scan0 + (long)y * data.Stride;
+                        Buffer.MemoryCopy(src, dst, width * 4L, width * 4L);
+                    }
+                }
+            }
+            finally { frame.UnlockBits(data); }
+        }
+    }
+
+    private void PublishLatestFrame()
+    {
+        Interlocked.Exchange(ref frameNoticeQueued, 0);
+        if (IsDisposed || stopping) return;
+        Size size;
+        lock (frameGate)
+        {
+            if (frame is null) return;
+            size = frame.Size;
         }
         Streaming = true;
-        var size = new Size(width, height);
         if (RemoteDesktopSize != size)
         {
             RemoteDesktopSize = size;
@@ -189,13 +204,17 @@ internal sealed class CoreViewerControl : Control
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-        e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
+        e.Graphics.CompositingQuality = CompositingQuality.HighSpeed;
+        e.Graphics.SmoothingMode = SmoothingMode.HighSpeed;
         lock (frameGate)
         {
             if (frame is not null)
             {
-                e.Graphics.DrawImage(frame, ClientRectangle);
+                var exactSize = frame.Width == ClientSize.Width && frame.Height == ClientSize.Height;
+                e.Graphics.InterpolationMode = exactSize ? InterpolationMode.NearestNeighbor : InterpolationMode.Bilinear;
+                e.Graphics.PixelOffsetMode = exactSize ? PixelOffsetMode.Default : PixelOffsetMode.Half;
+                if (exactSize) e.Graphics.DrawImageUnscaled(frame, 0, 0);
+                else e.Graphics.DrawImage(frame, ClientRectangle);
                 return;
             }
         }
