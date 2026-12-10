@@ -17,7 +17,10 @@ namespace BackDesk.Runtime;
 internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
 {
     private sealed record Snapshot(string AgentId, string InstanceName, Guid Attempt,
-        string TransportGeneration, uint? SessionId, int Phase, int ViewerPort, string? ViewerKey);
+        string TransportGeneration, uint? SessionId, int Phase, string? Failure,
+        string? UserName, string? Domain, string? Password, int Width, int Height);
+
+    internal sealed record CoreConnectionInfo(string UserName, string Domain, string Password, int Width, int Height);
 
     private readonly HttpClient http;
     private readonly string agentId;
@@ -26,7 +29,12 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
     private readonly string? controlTokenError;
     private long requestId;
     private Snapshot? snapshot;
+    private string? initializedGeneration;
     private int disposed;
+
+    internal CoreConnectionInfo? Connection => snapshot is { UserName: not null, Password: not null } value
+        ? new CoreConnectionInfo(value.UserName!, value.Domain ?? "", value.Password!, value.Width, value.Height)
+        : null;
 
     private DuoAgentClient(Uri endpoint, string? template, string? controlToken, string? endpointError, string? controlTokenError, string? agentIdOverride)
     {
@@ -103,29 +111,55 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
 
     public async Task<DesktopState> StartAsync(CancellationToken cancel)
     {
+        // Returns as soon as the agent exists and viewer connection info is
+        // available. The embedded viewer connection itself creates or resumes
+        // the Windows session, so the caller connects it next and then awaits
+        // WaitReadyAsync for the in-session worker to become reachable.
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
         RequireValidConfiguration();
         ClearStopMarker();
         await StatusAsync(cancel).ConfigureAwait(false);
-        if (snapshot is not null)
+        if (snapshot is not null && snapshot.Phase == 11)
         {
-            var waitUntil = DateTimeOffset.UtcNow.AddSeconds(75);
-            while (snapshot is not null && snapshot.Phase != 6 && DateTimeOffset.UtcNow < waitUntil)
-            {
-                await Task.Delay(500, cancel).ConfigureAwait(false);
-                await StatusAsync(cancel).ConfigureAwait(false);
-            }
-            if (snapshot is not null)
-            {
-                if (snapshot.Phase != 6) throw new DesktopException("core_desktop_not_ready", "Core 桌面已在启动，但等待就绪超时。");
-                return ToState(snapshot);
-            }
+            try { await StopAsync(cancel).ConfigureAwait(false); }
+            catch (Exception error) when (error is HttpRequestException or IOException or DesktopException)
+            { Log.Error("faulted core agent cleanup", error); }
+            ClearStopMarker();
+            await StatusAsync(cancel).ConfigureAwait(false);
         }
-        var body = template is null ? null : JsonContent.Create(new { template });
-        using var response = await http.PostAsync("api/agents/" + Uri.EscapeDataString(agentId) + "/start", body, cancel).ConfigureAwait(false);
-        await EnsureSuccessAsync(response, cancel).ConfigureAwait(false);
-        snapshot = await response.Content.ReadFromJsonAsync<Snapshot>(Paths.Json, cancel).ConfigureAwait(false)
-            ?? throw new IOException("DuoCore returned an empty Agent session");
+        if (snapshot is null)
+        {
+            var body = template is null ? null : JsonContent.Create(new { template });
+            using var response = await http.PostAsync("api/agents/" + Uri.EscapeDataString(agentId) + "/start", body, cancel).ConfigureAwait(false);
+            await EnsureSuccessAsync(response, cancel).ConfigureAwait(false);
+            snapshot = await response.Content.ReadFromJsonAsync<Snapshot>(Paths.Json, cancel).ConfigureAwait(false)
+                ?? throw new IOException("DuoCore returned an empty Agent session");
+        }
+        return ToState(snapshot);
+    }
+
+    public async Task<DesktopState> WaitReadyAsync(CancellationToken cancel)
+    {
+        var waitUntil = DateTimeOffset.UtcNow.AddSeconds(150);
+        while (DateTimeOffset.UtcNow < waitUntil)
+        {
+            cancel.ThrowIfCancellationRequested();
+            await StatusAsync(cancel).ConfigureAwait(false);
+            if (snapshot is null) throw new DesktopException("core_desktop_lost", "Core 桌面在启动过程中消失。");
+            if (snapshot.Phase == 6) break;
+            if (snapshot.Phase == 11)
+                throw new DesktopException("core_desktop_not_ready", "Core 桌面启动失败" +
+                    (string.IsNullOrWhiteSpace(snapshot.Failure) ? "。" : "：" + snapshot.Failure));
+            await Task.Delay(500, cancel).ConfigureAwait(false);
+        }
+        if (snapshot is null || snapshot.Phase != 6) throw new DesktopException("core_desktop_not_ready", "Core 桌面已在启动，但等待就绪超时。");
+        await EnsureInitializedAsync(cancel).ConfigureAwait(false);
+        return ToState(snapshot);
+    }
+
+    private async Task EnsureInitializedAsync(CancellationToken cancel)
+    {
+        if (snapshot is null || initializedGeneration == snapshot.TransportGeneration) return;
         await SendAsync("initialize", new JsonObject
         {
             ["protocolVersion"] = "2025-06-18",
@@ -133,7 +167,7 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
             ["clientInfo"] = new JsonObject { ["name"] = "BackDesk", ["version"] = BuildInfo.Version }
         }, cancel).ConfigureAwait(false);
         await SendNotificationAsync("notifications/initialized", cancel).ConfigureAwait(false);
-        return ToState(snapshot);
+        initializedGeneration = snapshot.TransportGeneration;
     }
 
     public async Task<DesktopState> StopAsync(CancellationToken cancel)
@@ -253,7 +287,7 @@ internal sealed class DuoAgentClient : IDesktopClient, IAsyncDisposable
         : new DesktopState
         {
             Backend = "core", AgentId = value.AgentId, RemoteSessionId = value.SessionId is uint id ? checked((int)id) : null,
-            Generation = value.TransportGeneration, CoreViewerPort = value.ViewerPort, CoreViewerKey = value.ViewerKey,
+            Generation = value.TransportGeneration,
             Phase = value.Phase == 6 ? "ready" : "starting",
             Message = value.Phase == 6 ? "运行中" : "正在准备桌面…", ViewOnly = true
         };

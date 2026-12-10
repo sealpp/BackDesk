@@ -59,11 +59,45 @@ internal sealed class RdpControl : AxHost
 
     internal void ConfigureChild(DesktopSettings settings, LoginCredentials? supplied = null)
     {
+        ConfigureBase(settings, settings.Width, settings.Height);
+        var extended = (IMsRdpExtendedSettings)Ocx;
+        object yes = true;
+        extended.SetProperty("ConnectToChildSession", ref yes);
+        if (extended.GetProperty("ConnectToChildSession") is not true)
+            throw new DesktopException("child_mode_unavailable", "系统未能启用子桌面连接。");
+        Dispatch.Set(Ocx, "Domain", supplied?.Account.Domain ?? "");
+        Dispatch.Set(Ocx, "UserName", supplied?.Account.UserName ?? "");
+        if (supplied is not null) supplied.UseBstr(((IMsTscPassword)Ocx).SetClearTextPassword);
+        SetInput(false);
+        SetRemoteDesktopSize(settings.Width, settings.Height);
+    }
+
+    internal void ConnectCore(DesktopSettings settings, DuoAgentClient.CoreConnectionInfo info)
+    {
+        ConfigureCore(settings, info);
+        Log.Info("RDP core connect user=" + info.UserName);
+        Dispatch.Call(Ocx, "Connect");
+    }
+
+    internal void ConfigureCore(DesktopSettings settings, DuoAgentClient.CoreConnectionInfo info)
+    {
+        ConfigureBase(settings, info.Width, info.Height);
+        Dispatch.Set(Ocx, "Domain", info.Domain);
+        Dispatch.Set(Ocx, "UserName", info.UserName);
+        nint password = Marshal.StringToBSTR(info.Password);
+        try { ((IMsTscPassword)Ocx).SetClearTextPassword(password); }
+        finally { Marshal.ZeroFreeBSTR(password); }
+        SetInput(false);
+        SetRemoteDesktopSize(info.Width, info.Height);
+    }
+
+    private void ConfigureBase(DesktopSettings settings, int width, int height)
+    {
         if (!PointerGuard.Install()) throw new DesktopException("pointer_guard_unavailable", "无法保护主桌面鼠标，连接已取消。");
         LoginCompleted = false;
         Dispatch.Set(Ocx, "Server", "localhost");
-        Dispatch.Set(Ocx, "DesktopWidth", settings.Width);
-        Dispatch.Set(Ocx, "DesktopHeight", settings.Height);
+        Dispatch.Set(Ocx, "DesktopWidth", width);
+        Dispatch.Set(Ocx, "DesktopHeight", height);
         Dispatch.TrySet(Ocx, "ColorDepth", 32);
         object advanced = Dispatch.Get(Ocx, "AdvancedSettings9")!;
         Dispatch.Set(advanced, "EnableCredSspSupport", true);
@@ -84,9 +118,6 @@ internal sealed class RdpControl : AxHost
         Dispatch.Set(secured, "AudioRedirectionMode", settings.Audio ? 0 : 2);
         var extended = (IMsRdpExtendedSettings)Ocx;
         object yes = true;
-        extended.SetProperty("ConnectToChildSession", ref yes);
-        if (extended.GetProperty("ConnectToChildSession") is not true)
-            throw new DesktopException("child_mode_unavailable", "系统未能启用子桌面连接。");
         try
         {
             // EnableZoom must be set before connecting. The viewer controls whether
@@ -108,11 +139,6 @@ internal sealed class RdpControl : AxHost
             || credentials.GetPromptForCredsOnClient() || credentials.GetPromptForCredentials())
             throw new DesktopException("credential_settings_unavailable", "无法确认 Windows 登录提示设置，连接已取消。");
         ClearPassword();
-        Dispatch.Set(Ocx, "Domain", supplied?.Account.Domain ?? "");
-        Dispatch.Set(Ocx, "UserName", supplied?.Account.UserName ?? "");
-        if (supplied is not null) supplied.UseBstr(((IMsTscPassword)Ocx).SetClearTextPassword);
-        SetInput(false);
-        SetRemoteDesktopSize(settings.Width, settings.Height);
     }
 
     private void SetRemoteDesktopSize(int width, int height)

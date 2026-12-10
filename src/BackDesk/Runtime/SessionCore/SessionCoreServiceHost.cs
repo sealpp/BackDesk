@@ -192,7 +192,7 @@ internal sealed class SessionCoreControlServer : IDisposable
         service = SessionCoreLayout.ServiceName,
         stateDirectory = settings.StateDirectory,
         installDirectory = settings.InstallDirectory,
-        capabilities = new[] { "service-control-plane", "token-authentication", "token-rotation", "managed-lifecycle", "ordinary-rdp-session", "embedded-viewer-input", "managed-startup-items" },
+        capabilities = new[] { "service-control-plane", "token-authentication", "token-rotation", "managed-lifecycle", "ordinary-rdp-session", "direct-embedded-viewer", "managed-startup-items" },
         pendingCapabilities = Array.Empty<string>(),
         agents = agents.Read()
     };

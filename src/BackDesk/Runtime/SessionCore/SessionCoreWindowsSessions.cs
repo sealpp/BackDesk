@@ -34,14 +34,6 @@ internal static class SessionCoreSessionIdentity
         return result;
     }
 
-    internal static void RequireOwned(SessionCoreInstanceConfiguration instance, SessionCoreWtsSession session,
-        long startedFileTime, uint consoleId)
-    {
-        if (!session.IsOrdinaryRdp(consoleId) || !AccountMatches(instance, session) ||
-            !string.Equals(session.ClientName, instance.Name, StringComparison.OrdinalIgnoreCase) ||
-            session.LogonFileTime <= 0 || session.LogonFileTime < startedFileTime - 20_000_000)
-            throw new InvalidOperationException("The RDP session identity does not belong to this SessionCore instance.");
-    }
 }
 
 internal static class SessionCoreWindowsSessions

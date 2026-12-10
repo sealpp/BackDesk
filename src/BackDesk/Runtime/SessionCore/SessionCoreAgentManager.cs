@@ -1,8 +1,3 @@
-using System.Net;
-using System.Net.Sockets;
-using System.Security.Cryptography;
-using System.Text.Json;
-using Microsoft.Win32;
 
 namespace BackDesk.Runtime.SessionCore;
 
@@ -13,10 +8,13 @@ internal sealed record SessionCoreAgentSnapshot
     public required Guid Attempt { get; init; }
     public string TransportGeneration { get; init; } = "";
     public uint? SessionId { get; init; }
-    public int ViewerPort { get; init; }
-    public string ViewerKey { get; init; } = "";
     public required int Phase { get; init; }
     public string? Failure { get; init; }
+    public string UserName { get; init; } = "";
+    public string Domain { get; init; } = "";
+    public string Password { get; init; } = "";
+    public int Width { get; init; }
+    public int Height { get; init; }
 }
 
 internal static class SessionCoreAgentPhases
@@ -67,7 +65,7 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
             ManagedAgent? agent = null;
             try
             {
-                agent = await ManagedAgent.StartAsync(agentId, instance, stateDirectory, installDirectory, cancel).ConfigureAwait(false);
+                agent = ManagedAgent.Start(agentId, instance, stateDirectory, installDirectory);
                 lock (gate)
                 {
                     ObjectDisposedException.ThrowIf(disposed, this);
@@ -128,17 +126,10 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
 
     private void RequireRuntimeFiles()
     {
-        var runtimeLibraries = new[]
-        {
-            "libfreerdp3.dll", "libfreerdp-client3.dll", "libwinpr3.dll", "libssl-3-x64.dll", "libcrypto-3-x64.dll",
-            "zlib1.dll", "libc++.dll", "libunwind.dll", "libwinpthread-1.dll"
-        };
-        foreach (var path in new[] { RdpExecutable, CuaExecutable, ServiceExecutable }
-            .Concat(runtimeLibraries.Select(name => Path.Combine(installDirectory, name))))
+        foreach (var path in new[] { CuaExecutable, ServiceExecutable })
             if (!File.Exists(path)) throw new FileNotFoundException("The SessionCore runtime is incomplete: " + path, path);
     }
 
-    private string RdpExecutable => Path.Combine(installDirectory, "backdesk-rdp-session.exe");
     private string CuaExecutable => Path.Combine(installDirectory, "driver", "cua-driver.exe");
     private string ServiceExecutable => Path.Combine(installDirectory, "BackDesk.exe");
 
@@ -158,161 +149,47 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
 
     private sealed class ManagedAgent : IAsyncDisposable
     {
+        private readonly string stateDirectory;
+        private readonly string installDirectory;
+        private readonly string pipeName;
+        private readonly string generation;
+        private readonly string password;
+        private readonly long startedFileTime;
         private readonly CancellationTokenSource monitorStop = new();
         private readonly Task monitor;
-        private readonly SessionCoreOwnedProcess rdp;
-        private readonly SessionCoreOwnedProcess proxy;
-        private readonly SessionCorePipeTransport transport;
-        private readonly long logonFileTime;
-        private readonly int viewerPort;
-        private readonly string viewerKey;
-        private volatile int phase = SessionCoreAgentPhases.Running;
+        private volatile int phase = SessionCoreAgentPhases.WaitingForSession;
         private volatile string? failure;
+        private uint sessionId;
+        private long logonFileTime;
+        private SessionCoreOwnedProcess? proxy;
+        private SessionCorePipeTransport? transport;
         private int disposed;
 
-        private ManagedAgent(string agentId, SessionCoreInstanceConfiguration instance, uint sessionId, long logonFileTime,
-            int viewerPort, string viewerKey, SessionCoreOwnedProcess rdp, SessionCoreOwnedProcess proxy, SessionCorePipeTransport transport)
+        private ManagedAgent(string agentId, SessionCoreInstanceConfiguration instance,
+            string stateDirectory, string installDirectory, string password, long startedFileTime)
         {
-            this.viewerPort = viewerPort;
-            this.viewerKey = viewerKey;
             AgentId = agentId;
             Instance = instance;
-            SessionId = sessionId;
-            this.logonFileTime = logonFileTime;
-            this.rdp = rdp;
-            this.proxy = proxy;
-            this.transport = transport;
+            this.stateDirectory = stateDirectory;
+            this.installDirectory = installDirectory;
+            this.password = password;
+            this.startedFileTime = startedFileTime;
+            pipeName = "BackDeskSessionCore." + Guid.NewGuid().ToString("N");
+            generation = Guid.NewGuid().ToString("N");
             monitor = Task.Run(MonitorAsync);
         }
 
         internal string AgentId { get; }
         internal SessionCoreInstanceConfiguration Instance { get; }
-        internal uint SessionId { get; }
         internal Guid Attempt { get; } = Guid.NewGuid();
 
-        internal static async Task<ManagedAgent> StartAsync(string agentId, SessionCoreInstanceConfiguration instance,
-            string stateDirectory, string installDirectory, CancellationToken cancel)
+        internal static ManagedAgent Start(string agentId, SessionCoreInstanceConfiguration instance,
+            string stateDirectory, string installDirectory)
         {
             SessionCoreManagedUserHardening.Apply(instance, stateDirectory);
-            var baseline = SessionCoreWindowsSessions.Read();
-            var startedFileTime = DateTimeOffset.UtcNow.ToFileTime();
-            var viewerPort = ReserveLoopbackPort();
-            var viewerKey = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-            var rdp = LaunchRdp(instance, stateDirectory, installDirectory, viewerPort, viewerKey);
-            SessionCoreWtsSession? lease = null;
-            SessionCoreOwnedProcess? proxy = null;
-            SessionCorePipeTransport? transport = null;
-            try
-            {
-                lease = await WaitForSessionAsync(instance, baseline, startedFileTime, rdp, cancel).ConfigureAwait(false);
-                var pipeName = "BackDeskSessionCore." + Guid.NewGuid().ToString("N");
-                var generation = Guid.NewGuid().ToString("N");
-                var serviceExecutable = Path.Combine(installDirectory, "BackDesk.exe");
-                var cuaExecutable = Path.Combine(installDirectory, "driver", "cua-driver.exe");
-                proxy = SessionCoreProcessLauncher.StartInSession(serviceExecutable,
-                    ["core-agent-proxy", lease.Id.ToString(), pipeName, generation, cuaExecutable, "mcp"],
-                    installDirectory, lease.Id);
-                transport = await SessionCorePipeTransport.ConnectAsync(pipeName, generation, lease.Id,
-                    TimeSpan.FromSeconds(15), cancel).ConfigureAwait(false);
-                return new ManagedAgent(agentId, instance, lease.Id, lease.LogonFileTime, viewerPort, viewerKey, rdp, proxy, transport);
-            }
-            catch
-            {
-                if (transport is not null) await transport.DisposeAsync().ConfigureAwait(false);
-                if (proxy is not null)
-                {
-                    proxy.KillTree();
-                    await proxy.WaitForExitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
-                    proxy.Dispose();
-                }
-                CleanupRdpAndSession(instance, lease, rdp);
-                throw;
-            }
-        }
-
-        private static SessionCoreOwnedProcess LaunchRdp(SessionCoreInstanceConfiguration instance, string stateDirectory, string installDirectory, int viewerPort, string viewerKey)
-        {
-            var rdpExecutable = Path.Combine(installDirectory, "backdesk-rdp-session.exe");
-            var arguments = new List<string>
-            {
-                "--server", "127.0.0.1", "--port", ReadRdpPort().ToString(),
-                "--client-name", instance.Name,
-                "--keyboard-layout", instance.KeyboardLayout.ToString(),
-                "--width", instance.Width.ToString(), "--height", instance.Height.ToString(),
-                "--viewer-port", viewerPort.ToString(),
-                "--require-independent-account"
-            };
-            var process = SessionCoreProcessLauncher.StartRdpClient(rdpExecutable, arguments, installDirectory);
             var password = SessionCoreCredentialStore.Read(stateDirectory, instance.Name);
-            var payload = JsonSerializer.Serialize(new { username = instance.CredentialUserName(), password, viewerKey });
-            try
-            {
-                process.Input!.Write(payload);
-                process.Input.Flush();
-                process.Input.Close();
-            }
-            catch
-            {
-                process.KillTree();
-                process.Dispose();
-                throw;
-            }
-            return process;
-        }
-
-        private static int ReserveLoopbackPort()
-        {
-            using var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            return ((IPEndPoint)listener.LocalEndpoint).Port;
-        }
-
-        private static int ReadRdpPort()
-        {
-            using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp");
-            return key?.GetValue("PortNumber", 3389) is int port and > 0 and <= 65535 ? port : 3389;
-        }
-
-        private static string RdpDiagnostics(SessionCoreOwnedProcess rdp)
-        {
-            static string Compact(string value)
-            {
-                var compact = value.Replace('\r', ' ').Replace('\n', '|').Trim();
-                return compact.Length <= 1500 ? compact : compact[^1500..];
-            }
-            var stdout = Compact(rdp.StdoutTail);
-            var stderr = Compact(rdp.StderrTail);
-            if (stdout.Length == 0 && stderr.Length == 0) return "";
-            return " RDP stdout: " + stdout + " RDP stderr: " + stderr;
-        }
-
-        private static async Task<SessionCoreWtsSession> WaitForSessionAsync(SessionCoreInstanceConfiguration instance,
-            IReadOnlyList<SessionCoreWtsSession> baseline, long startedFileTime, SessionCoreOwnedProcess rdp, CancellationToken cancel)
-        {
-            var deadline = DateTimeOffset.UtcNow.AddSeconds(45);
-            while (DateTimeOffset.UtcNow < deadline)
-            {
-                cancel.ThrowIfCancellationRequested();
-                if (rdp.HasExited) throw new IOException("The SessionCore RDP client exited before the desktop became ready (exit code " + rdp.ExitCode + ")." + RdpDiagnostics(rdp));
-                var sessions = SessionCoreWindowsSessions.Read();
-                var candidates = sessions.Where(session => string.Equals(session.ClientName, instance.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
-                if (candidates.Length > 1) throw new InvalidOperationException("The SessionCore client name identifies multiple Windows sessions.");
-                if (candidates.Length == 1)
-                {
-                    var candidate = candidates[0];
-                    if (baseline.Any(previous => previous.Id == candidate.Id && previous.LogonFileTime != 0 && previous.LogonFileTime == candidate.LogonFileTime))
-                        throw new InvalidOperationException("Refusing to adopt a pre-existing Windows session.");
-                    if (!string.IsNullOrEmpty(candidate.UserName) && !SessionCoreSessionIdentity.AccountMatches(instance, candidate))
-                        throw new InvalidOperationException("The SessionCore client name belongs to an unexpected Windows account.");
-                    if (candidate.State == SessionCoreWtsState.Active)
-                    {
-                        SessionCoreSessionIdentity.RequireOwned(instance, candidate, startedFileTime, SessionCoreWindowsSessions.ConsoleSessionId);
-                        return candidate;
-                    }
-                }
-                await Task.Delay(250, cancel).ConfigureAwait(false);
-            }
-            throw new TimeoutException("The SessionCore RDP desktop did not become ready.");
+            var startedFileTime = DateTimeOffset.UtcNow.ToFileTime();
+            return new ManagedAgent(agentId, instance, stateDirectory, installDirectory, password, startedFileTime);
         }
 
         internal SessionCoreAgentSnapshot Snapshot() => new()
@@ -320,41 +197,87 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
             AgentId = AgentId,
             InstanceName = Instance.Name,
             Attempt = Attempt,
-            TransportGeneration = transport.Generation,
-            SessionId = SessionId,
-            ViewerPort = viewerPort,
-            ViewerKey = viewerKey,
+            TransportGeneration = transport?.Generation ?? generation,
+            SessionId = sessionId == 0 ? null : sessionId,
             Phase = phase,
-            Failure = failure
+            Failure = failure,
+            UserName = Instance.CredentialUserName(),
+            Domain = "",
+            Password = password,
+            Width = Instance.Width,
+            Height = Instance.Height
         };
 
         internal Task<ReadOnlyMemory<byte>> SendAsync(ReadOnlyMemory<byte> request, CancellationToken cancel)
         {
-            if (phase != SessionCoreAgentPhases.Running) throw new InvalidOperationException("The SessionCore desktop is not running.");
+            if (phase != SessionCoreAgentPhases.Running || transport is null)
+                throw new InvalidOperationException("The SessionCore desktop is not running.");
             return transport.SendAsync(request, cancel);
         }
 
         private async Task MonitorAsync()
         {
-            while (!monitorStop.IsCancellationRequested)
+            try
             {
-                try
+                await BootstrapAsync(monitorStop.Token).ConfigureAwait(false);
+                await WatchdogAsync(monitorStop.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (monitorStop.IsCancellationRequested) { }
+            catch (Exception error)
+            {
+                phase = SessionCoreAgentPhases.Faulted;
+                failure = error.Message;
+            }
+        }
+
+        private async Task BootstrapAsync(CancellationToken cancel)
+        {
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(120);
+            var consoleId = SessionCoreWindowsSessions.ConsoleSessionId;
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                cancel.ThrowIfCancellationRequested();
+                var candidate = FindOwnedSession(consoleId);
+                if (candidate is not null && candidate.State == SessionCoreWtsState.Active)
                 {
-                    await Task.Delay(500, monitorStop.Token).ConfigureAwait(false);
-                    if (rdp.HasExited) throw new IOException("The RDP client exited." + RdpDiagnostics(rdp));
-                    if (proxy.HasExited) throw new IOException("The target-session proxy exited.");
-                    var current = SessionCoreWindowsSessions.Read().SingleOrDefault(value => value.Id == SessionId);
-                    if (current is null || current.LogonFileTime != logonFileTime ||
-                        !SessionCoreSessionIdentity.AccountMatches(Instance, current))
-                        throw new IOException("The owned Windows session ended or changed identity.");
-                }
-                catch (OperationCanceledException) when (monitorStop.IsCancellationRequested) { return; }
-                catch (Exception error)
-                {
-                    phase = SessionCoreAgentPhases.Faulted;
-                    failure = error.Message;
+                    phase = SessionCoreAgentPhases.StartingWorkers;
+                    var serviceExecutable = Path.Combine(installDirectory, "BackDesk.exe");
+                    var cuaExecutable = Path.Combine(installDirectory, "driver", "cua-driver.exe");
+                    proxy = SessionCoreProcessLauncher.StartInSession(serviceExecutable,
+                        ["core-agent-proxy", candidate.Id.ToString(), pipeName, generation, cuaExecutable, "mcp"],
+                        installDirectory, candidate.Id);
+                    transport = await SessionCorePipeTransport.ConnectAsync(pipeName, generation, candidate.Id,
+                        TimeSpan.FromSeconds(20), cancel).ConfigureAwait(false);
+                    sessionId = candidate.Id;
+                    logonFileTime = candidate.LogonFileTime;
+                    phase = SessionCoreAgentPhases.Running;
                     return;
                 }
+                await Task.Delay(250, cancel).ConfigureAwait(false);
+            }
+            throw new TimeoutException("The SessionCore Windows session did not appear. The embedded viewer must connect to create it.");
+        }
+
+        private SessionCoreWtsSession? FindOwnedSession(uint consoleId)
+        {
+            var candidates = SessionCoreWindowsSessions.Read().Where(session =>
+                session.IsOrdinaryRdp(consoleId) &&
+                SessionCoreSessionIdentity.AccountMatches(Instance, session) &&
+                session.LogonFileTime > 0 && session.LogonFileTime >= startedFileTime - 20_000_000).ToArray();
+            if (candidates.Length > 1) throw new InvalidOperationException("The SessionCore managed account owns multiple Windows sessions.");
+            return candidates.Length == 1 ? candidates[0] : null;
+        }
+
+        private async Task WatchdogAsync(CancellationToken cancel)
+        {
+            while (!cancel.IsCancellationRequested)
+            {
+                await Task.Delay(500, cancel).ConfigureAwait(false);
+                if (proxy is not null && proxy.HasExited) throw new IOException("The target-session proxy exited.");
+                var current = SessionCoreWindowsSessions.Read().SingleOrDefault(value => value.Id == sessionId);
+                if (current is null || current.LogonFileTime != logonFileTime ||
+                    !SessionCoreSessionIdentity.AccountMatches(Instance, current))
+                    throw new IOException("The owned Windows session ended or changed identity.");
             }
         }
 
@@ -363,34 +286,29 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
             if (Interlocked.Exchange(ref disposed, 1) != 0) return;
             phase = SessionCoreAgentPhases.Stopping;
             monitorStop.Cancel();
-            try { await monitor.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
-            await transport.DisposeAsync().ConfigureAwait(false);
-            proxy.KillTree();
-            await proxy.WaitForExitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
-            proxy.Dispose();
-            CleanupRdpAndSession(Instance, CurrentLeaseSnapshot(), rdp);
+            try { await monitor.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false); } catch { }
+            if (transport is not null) await transport.DisposeAsync().ConfigureAwait(false);
+            if (proxy is not null)
+            {
+                proxy.KillTree();
+                await proxy.WaitForExitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+                proxy.Dispose();
+            }
+            CleanupSession();
             monitorStop.Dispose();
         }
 
-        private SessionCoreWtsSession? CurrentLeaseSnapshot() =>
-            SessionCoreWindowsSessions.Read().SingleOrDefault(value => value.Id == SessionId && value.LogonFileTime == logonFileTime);
-
-        private static void CleanupRdpAndSession(SessionCoreInstanceConfiguration instance, SessionCoreWtsSession? lease, SessionCoreOwnedProcess rdp)
+        private void CleanupSession()
         {
-            if (lease is not null)
+            if (sessionId == 0) return;
+            try
             {
-                try
-                {
-                    var current = SessionCoreWindowsSessions.Read().SingleOrDefault(value => value.Id == lease.Id);
-                    if (current is not null && current.LogonFileTime == lease.LogonFileTime &&
-                        SessionCoreSessionIdentity.AccountMatches(instance, current))
-                        SessionCoreWindowsSessions.Logoff(current.Id);
-                }
-                catch { }
+                var current = SessionCoreWindowsSessions.Read().SingleOrDefault(value => value.Id == sessionId);
+                if (current is not null && current.LogonFileTime == logonFileTime &&
+                    SessionCoreSessionIdentity.AccountMatches(Instance, current))
+                    SessionCoreWindowsSessions.Logoff(current.Id);
             }
-            rdp.KillTree();
-            rdp.WaitForExitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
-            rdp.Dispose();
+            catch { }
         }
     }
 }

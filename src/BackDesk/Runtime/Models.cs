@@ -1,5 +1,3 @@
-using System.Text.Json.Serialization;
-
 namespace BackDesk.Runtime;
 
 internal sealed record DesktopState
@@ -15,9 +13,6 @@ internal sealed record DesktopState
     public int? RemoteSessionId { get; init; }
     public string Backend { get; init; } = "child";
     public string? AgentId { get; init; }
-    public int CoreViewerPort { get; init; }
-    [JsonIgnore]
-    public string? CoreViewerKey { get; init; }
     public int? WorkerPid { get; init; }
     public InputMethodPreparation? InputMethod { get; init; }
     public int HostPid { get; init; }

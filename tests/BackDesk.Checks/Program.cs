@@ -73,8 +73,7 @@ var checks = new (string Name, Func<Task> Run)[]
     ("Duo diagnostics probe reports an authenticated control plane", DuoClientChecks.DiagnosticsProbe),
     ("shared main core agent reattaches without implicit stop", DuoClientChecks.SharedMainAgentReattachesWithoutImplicitStop),
     ("core input lease is exclusive and reusable after release", CoreInputLeaseExclusive),
-    ("core viewer key is not serialized into desktop state", CoreViewerKeyIsNotSerialized),
-    ("core viewer reuses same-sized frame storage", () => OnSta(CheckCoreViewerFrameReuse)),
+    ("core connection secrets are not serialized into desktop state", CoreConnectionSecretsAreNotSerialized),
     ("core startup task command parser handles quoted and spaced executables", CoreStartupTaskCommandParser),
     ("core startup configuration normalizes allowed target ids", CoreStartupConfigurationNormalization)
 };
@@ -97,98 +96,13 @@ static Task CoreInputLeaseExclusive()
 }
 
 
-static Task CoreViewerKeyIsNotSerialized()
+static Task CoreConnectionSecretsAreNotSerialized()
 {
-    var state = new DesktopState { Backend = "core", CoreViewerPort = 12345, CoreViewerKey = "sensitive-viewer-key" };
+    var state = new DesktopState { Backend = "core", AgentId = "backdesk-main", RemoteSessionId = 3 };
     var json = System.Text.Json.JsonSerializer.Serialize(state, Paths.Json);
-    Require(json.Contains("coreViewerPort", StringComparison.Ordinal), "The non-secret Core viewer port was not serialized.");
-    Require(!json.Contains("sensitive-viewer-key", StringComparison.Ordinal) && !json.Contains("coreViewerKey", StringComparison.Ordinal),
-        "The Core viewer key leaked into serialized desktop state.");
+    foreach (var secret in new[] { "password", "coreViewerKey", "viewerKey", "viewerPassword" })
+        Require(!json.Contains(secret, StringComparison.OrdinalIgnoreCase), "A Core connection secret leaked into serialized desktop state: " + secret);
     return Task.CompletedTask;
-}
-
-
-static void CheckCoreViewerFrameReuse()
-{
-    var listener = new TcpListener(IPAddress.Loopback, 0);
-    listener.Start();
-    using var viewer = new CoreViewerControl();
-    _ = viewer.Handle;
-    var key = "viewer-test-key-0000000000000000";
-    viewer.Connect(((IPEndPoint)listener.LocalEndpoint).Port, key);
-    using var server = listener.AcceptTcpClient();
-    using var network = server.GetStream();
-    var greeting = new List<byte>();
-    while (!greeting.Contains((byte)'\n'))
-    {
-        var value = network.ReadByte();
-        if (value < 0) throw new EndOfStreamException();
-        greeting.Add((byte)value);
-    }
-    Require(Encoding.ASCII.GetString(greeting.ToArray()) == "BDVIEW1 " + key + "\n", "Core viewer greeting did not use the expected key.");
-    var ok = Encoding.ASCII.GetBytes("BDOK1\n");
-    network.Write(ok, 0, ok.Length);
-
-    void WriteFrame(byte fill, uint frameId)
-    {
-        const uint width = 4, height = 2, stride = width * 4;
-        var payload = new byte[stride * height];
-        Array.Fill(payload, fill);
-        var header = new byte[32];
-        header[0] = (byte)'B'; header[1] = (byte)'D'; header[2] = (byte)'F'; header[3] = (byte)'R';
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4, 4), 1);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(8, 4), width);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(12, 4), height);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(16, 4), stride);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(20, 4), (uint)payload.Length);
-        BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(24, 8), frameId);
-        network.Write(header, 0, header.Length);
-        network.Write(payload, 0, payload.Length);
-    }
-
-    void WriteTile(byte fill, uint frameId)
-    {
-        const uint desktopWidth = 4, desktopHeight = 2, x = 1, y = 0, width = 2, height = 1, stride = width * 4;
-        var payload = new byte[stride * height];
-        Array.Fill(payload, fill);
-        var header = new byte[48];
-        header[0] = (byte)'B'; header[1] = (byte)'D'; header[2] = (byte)'F'; header[3] = (byte)'R';
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4, 4), 2);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(8, 4), desktopWidth);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(12, 4), desktopHeight);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(16, 4), x);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(20, 4), y);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(24, 4), width);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(28, 4), height);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(32, 4), stride);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(36, 4), (uint)payload.Length);
-        BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(40, 8), frameId);
-        network.Write(header, 0, header.Length);
-        network.Write(payload, 0, payload.Length);
-    }
-
-    void Pump(int count)
-    {
-        for (var index = 0; index < count; index++)
-        {
-            Application.DoEvents();
-            Thread.Sleep(5);
-        }
-    }
-
-    WriteFrame(20, 1);
-    Pump(30);
-    Require(viewer.RemoteDesktopSize == new Size(4, 2), "Core viewer did not publish the first synthetic frame.");
-    var hidden = BindingFlags.Instance | BindingFlags.NonPublic;
-    var first = typeof(CoreViewerControl).GetField("frame", hidden)!.GetValue(viewer);
-    WriteTile(240, 2);
-    Pump(30);
-    var second = typeof(CoreViewerControl).GetField("frame", hidden)!.GetValue(viewer);
-    Require(first is not null && ReferenceEquals(first, second), "Core viewer allocated a new bitmap for a same-sized frame tile.");
-    Require(second is Bitmap bitmap && bitmap.GetPixel(1, 0).R == 240 && bitmap.GetPixel(3, 1).R == 20,
-        "Core viewer did not apply a synthetic incremental tile inside the existing frame.");
-    viewer.Disconnect();
-    listener.Stop();
 }
 
 
@@ -748,8 +662,11 @@ static void CheckCoreBackendHostUi()
         Require(stopButton.Visible, $"Core mode did not expose the lifecycle stop action. state={reflectedState.Backend}/{reflectedState.Phase}/{reflectedState.AgentId} stopParent={stopButton.Parent?.Visible} stopVisible={stopButton.Visible}");
         Require(!Field<ActionButton>("_emptyAction").Visible, "Core mode offered a duplicate start action while already ready.");
         Require(!Field<TableLayoutPanel>("_empty").Visible, "Core mode kept the startup placeholder over the embedded viewer.");
-        using var coreViewer = new CoreViewerControl();
-        typeof(DesktopHost).GetField("_coreViewer", hidden)!.SetValue(host, coreViewer);
+        using var coreViewer = new RdpControl();
+        coreViewer.InitializeHandle();
+        coreViewer.ConfigureCore(new DesktopSettings(), new DuoAgentClient.CoreConnectionInfo("MACHINE\\ViewerTest", "", "viewer-test-secret", 1280, 720));
+        Require(coreViewer.SupportsUpscaling, "The Core RDP control did not enable local upscaling support.");
+        typeof(DesktopHost).GetField("_coreRdp", hidden)!.SetValue(host, coreViewer);
         if (File.Exists(ViewerSettings.FilePath)) File.Delete(ViewerSettings.FilePath);
         var toggleUpscaling = typeof(DesktopHost).GetMethod("ToggleUpscaling", hidden)!;
         toggleUpscaling.Invoke(host, null);
