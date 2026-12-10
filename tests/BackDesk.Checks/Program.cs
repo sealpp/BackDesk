@@ -656,7 +656,8 @@ static void CheckCoreBackendHostUi()
             "Stopping before any Core desktop existed unexpectedly contacted the control plane or failed.");
         typeof(DesktopHost).GetMethod("SetState", hidden, null, [typeof(DesktopState)], null)!.Invoke(host,
             [new DesktopState { Backend = "core", AgentId = "backdesk-main", Phase = "ready", RemoteSessionId = 3, Message = "Core 桌面运行中", ViewOnly = true }]);
-        Require(Field<ActionButton>("_take").Visible, "Core mode did not expose input takeover.");
+        Require(!Field<ActionButton>("_take").Visible, "Core mode kept input takeover on the window toolbar after moving it to the viewport strip.");
+        Require(Field<ActionButton>("_stripTake") is { } stripTake && stripTake.Visible, "Core mode did not expose input takeover on the viewport strip.");
         Require(!Field<ActionButton>("_signin").Visible, "Core mode exposed the child password sign-in button.");
         var stopButton = Field<ActionButton>("_stop");
         var reflectedState = Field<DesktopState>("_state");

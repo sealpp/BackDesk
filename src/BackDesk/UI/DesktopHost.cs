@@ -28,6 +28,8 @@ internal sealed partial class DesktopHost : Form
     private readonly System.Windows.Forms.Timer _watch = new() { Interval = 2000 };
     private readonly AgentSidebar _sidebar = new() { Visible = false };
     private readonly Panel _viewportStrip = new() { Dock = DockStyle.Top, Height = 36, BackColor = Theme.Surface, Visible = false };
+    private ActionButton? _stripTake;
+    private ActionButton? _stripScale;
     private readonly Label _contextLabel = Theme.Label("", 9f, Theme.Muted);
     private RdpControl? _rdp;
     private RdpControl? _coreRdp;
@@ -76,10 +78,7 @@ internal sealed partial class DesktopHost : Form
         var canvasFrame = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 0) };
         canvasFrame.Controls.Add(_viewport);
         _contextLabel.Dock = DockStyle.Fill; _contextLabel.TextAlign = ContentAlignment.MiddleLeft; _contextLabel.Padding = new Padding(8, 0, 0, 0); _contextLabel.Margin = Padding.Empty;
-        var stripActions = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Dock = DockStyle.Right, Margin = Padding.Empty, Padding = new Padding(0, 2, 4, 0), BackColor = Theme.Surface, FlowDirection = FlowDirection.LeftToRight };
         _viewportStrip.Controls.Add(_contextLabel);
-        _viewportStrip.Controls.Add(stripActions);
-        stripActions.BringToFront();
         canvasFrame.Controls.Add(_viewportStrip);
         _viewportStrip.BringToFront();
         var sidebarFrame = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 0, 0), Margin = Padding.Empty };
@@ -128,12 +127,20 @@ internal sealed partial class DesktopHost : Form
         _sidebar.Visible = coreLayout;
         if (coreLayout)
         {
-            // Session-scoped actions live on the cards, viewport-scoped ones on the
-            // viewport strip; the window toolbar keeps only window-global actions.
-            commands.Controls.Remove(_take);
-            utilities.Controls.Remove(_upscale);
-            stripActions.Controls.Add(_take);
-            stripActions.Controls.Add(_upscale);
+            // Session-scoped actions live on the cards, viewport-scoped ones on dedicated
+            // strip controls; the window toolbar keeps only window-global actions. The
+            // strip buttons are separate instances positioned explicitly - sharing the
+            // toolbar instances broke their layout in non-flow containers.
+            _stripTake = new ActionButton(AppIcon.Pointer, "接管", (_, _) => ToggleInput()) { Size = new Size(84, 28), AutoSize = false };
+            _stripScale = new ActionButton(AppIcon.ZoomIn, "", (_, _) => ToggleUpscaling()) { AccessibleName = "放大画面", Size = new Size(30, 28), AutoSize = false };
+            _viewportStrip.Controls.Add(_stripScale);
+            _viewportStrip.Controls.Add(_stripTake);
+            // The fill-docked context label is opaque and would paint over the strip
+            // buttons; keep it at the bottom of the z-order.
+            _stripTake.BringToFront();
+            _stripScale.BringToFront();
+            PositionStripButtons();
+            _viewportStrip.Resize += (_, _) => PositionStripButtons();
         }
         _sidebar.ActionRequested += (agentId, action) => ConfirmSidebarAction(agentId, action);
         _sidebar.SelectionChanged += id =>
@@ -209,11 +216,21 @@ internal sealed partial class DesktopHost : Form
         _stop.Enabled = !stopping && (starting || _state.ChildSessionId is not null || coreActive || _state.Phase != "stopped");
         _stop.Visible = !coreMode && (starting || _state.ChildSessionId is not null);
         _take.Enabled = _state.Ready && Volatile.Read(ref _operationHeld) == 0;
-        _take.Visible = _state.Ready;
+        _take.Visible = _state.Ready && !coreMode;
         _take.Primary = _state.Ready && _state.ViewOnly;
         _take.Selected = !_state.ViewOnly;
         _take.Text = _state.ViewOnly ? "接管" : "交还";
         _take.Invalidate();
+        if (_stripTake is not null)
+        {
+            _stripTake.Enabled = _take.Enabled;
+            _stripTake.Visible = _state.Ready;
+            _stripTake.Primary = _take.Primary;
+            _stripTake.Selected = _take.Selected;
+            _stripTake.Text = _take.Text;
+            _stripTake.Invalidate();
+            PositionStripButtons();
+        }
         _signin.Visible = !coreMode && !_showSignIn && (_state.Phase is "needs_sign_in" or "detached" || _state.Phase == "error" && _rdp?.LoginCompleted != true);
         _signin.Primary = _state.Phase == "needs_sign_in";
         _signin.Enabled = !starting && !stopping;
@@ -290,6 +307,12 @@ internal sealed partial class DesktopHost : Form
         _tips.SetToolTip(_upscale, _state.Ready && !supported ? "当前系统不支持画面放大"
             : _upscale.Selected ? "关闭画面放大" : "等比放大画面，保持桌面分辨率");
         _upscale.Invalidate();
+        if (_stripScale is not null)
+        {
+            _stripScale.Enabled = _upscale.Enabled;
+            _stripScale.Selected = _upscale.Selected;
+            _stripScale.Invalidate();
+        }
     }
 
     private void ToggleUpscaling()
@@ -301,6 +324,16 @@ internal sealed partial class DesktopHost : Form
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Log.Error("viewer settings write", error); }
         UpdateUpscaleButton();
         LayoutRdp();
+    }
+
+    private void PositionStripButtons()
+    {
+        if (_stripTake is null || _stripScale is null) return;
+        int x = Math.Max(0, _viewportStrip.Width - 8);
+        x -= _stripTake.Width;
+        _stripTake.Location = new Point(Math.Max(0, x), 4);
+        x -= 6 + _stripScale.Width;
+        _stripScale.Location = new Point(Math.Max(0, x), 4);
     }
 
     private void ConfirmSidebarAction(string agentId, string action)
