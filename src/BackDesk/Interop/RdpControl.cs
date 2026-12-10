@@ -95,7 +95,7 @@ internal sealed class RdpControl : AxHost
     {
         if (!PointerGuard.Install()) throw new DesktopException("pointer_guard_unavailable", "无法保护主桌面鼠标，连接已取消。");
         LoginCompleted = false;
-        Dispatch.Set(Ocx, "Server", "localhost");
+        Dispatch.Set(Ocx, "Server", "127.0.0.2");
         Dispatch.Set(Ocx, "DesktopWidth", width);
         Dispatch.Set(Ocx, "DesktopHeight", height);
         Dispatch.TrySet(Ocx, "ColorDepth", 32);
