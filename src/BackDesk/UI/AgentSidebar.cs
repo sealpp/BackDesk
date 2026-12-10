@@ -22,6 +22,9 @@ internal sealed class AgentSidebar : Panel
 
     internal event Action<string?>? SelectionChanged;
 
+    /// <summary>Session-scoped action invoked from a card: "start" or "stop" for the given agent id.</summary>
+    internal event Action<string, string>? ActionRequested;
+
     internal AgentSidebar()
     {
         DoubleBuffered = true;
@@ -125,12 +128,32 @@ internal sealed class AgentSidebar : Panel
         Invalidate();
     }
 
+    private Rectangle ActionBounds(Rectangle card)
+        => new(card.Right - 66, card.Bottom - 32, 56, 24);
+
+    private static string? ActionFor(int phase) => phase switch
+    {
+        -1 => "start",
+        6 or 2 or 3 or 5 => "stop",
+        _ => null
+    };
+
     protected override void OnMouseClick(MouseEventArgs e)
     {
         base.OnMouseClick(e);
         if (e.Button != MouseButtons.Left) return;
-        var hit = HitTest(e.Location);
-        if (hit is not null) SelectionChanged?.Invoke(hit);
+        for (var i = 0; i < entries.Length; i++)
+        {
+            if (!CardBounds(i).Contains(e.Location)) continue;
+            var action = ActionFor(entries[i].Phase);
+            if (action is not null && ActionBounds(CardBounds(i)).Contains(e.Location))
+            {
+                ActionRequested?.Invoke(entries[i].AgentId, action);
+                return;
+            }
+            SelectionChanged?.Invoke(entries[i].AgentId);
+            return;
+        }
     }
 
     internal static (string Text, Color Color) PhaseBadge(int phase) => phase switch
@@ -213,6 +236,27 @@ internal sealed class AgentSidebar : Panel
             if (!string.IsNullOrEmpty(entry.InstanceName))
                 using (var brush = new SolidBrush(Theme.Muted))
                     graphics.DrawString(entry.InstanceName, smallFont, brush, bounds.X + 8, textTop + 41);
+            var action = ActionFor(entry.Phase);
+            if (action is not null)
+            {
+                var actionBounds = ActionBounds(bounds);
+                var stopping = entry.Phase is 2 or 3 or 5;
+                var destructive = action == "stop";
+                var fillColor = destructive ? Color.FromArgb(254, 242, 242) : Color.FromArgb(239, 246, 255);
+                var edgeColor = destructive ? Theme.Red : Theme.Blue;
+                using (var fillBrush = new SolidBrush(fillColor))
+                using (var edgePen = new Pen(edgeColor, 1f))
+                {
+                    graphics.FillRectangle(fillBrush, actionBounds);
+                    graphics.DrawRectangle(edgePen, actionBounds);
+                }
+                var label = action == "start" ? "启动" : "结束";
+                using var actionBrush = new SolidBrush(edgeColor);
+                var labelSize = graphics.MeasureString(label, smallFont);
+                graphics.DrawString(label, smallFont, actionBrush,
+                    actionBounds.X + (actionBounds.Width - labelSize.Width) / 2,
+                    actionBounds.Y + (actionBounds.Height - labelSize.Height) / 2 - 1);
+            }
         }
     }
 

@@ -660,7 +660,7 @@ static void CheckCoreBackendHostUi()
         Require(!Field<ActionButton>("_signin").Visible, "Core mode exposed the child password sign-in button.");
         var stopButton = Field<ActionButton>("_stop");
         var reflectedState = Field<DesktopState>("_state");
-        Require(stopButton.Visible, $"Core mode did not expose the lifecycle stop action. state={reflectedState.Backend}/{reflectedState.Phase}/{reflectedState.AgentId} stopParent={stopButton.Parent?.Visible} stopVisible={stopButton.Visible}");
+        Require(!stopButton.Visible, $"Core mode kept the window-level stop action after moving session actions onto the cards. state={reflectedState.Backend}/{reflectedState.Phase}/{reflectedState.AgentId} stopVisible={stopButton.Visible}");
         Require(!Field<ActionButton>("_emptyAction").Visible, "Core mode offered a duplicate start action while already ready.");
         Require(!Field<TableLayoutPanel>("_empty").Visible, "Core mode kept the startup placeholder over the embedded viewer.");
         using var coreViewer = new RdpControl();

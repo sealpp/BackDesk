@@ -27,6 +27,8 @@ internal sealed partial class DesktopHost : Form
     private readonly ToolTip _tips = new() { InitialDelay = 350, AutoPopDelay = 5000 };
     private readonly System.Windows.Forms.Timer _watch = new() { Interval = 2000 };
     private readonly AgentSidebar _sidebar = new() { Visible = false };
+    private readonly Panel _viewportStrip = new() { Dock = DockStyle.Top, Height = 36, BackColor = Theme.Surface, Visible = false };
+    private readonly Label _contextLabel = Theme.Label("", 9f, Theme.Muted);
     private RdpControl? _rdp;
     private RdpControl? _coreRdp;
     private TaskCompletionSource? _coreLoggedIn;
@@ -73,6 +75,13 @@ internal sealed partial class DesktopHost : Form
 
         var canvasFrame = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 0) };
         canvasFrame.Controls.Add(_viewport);
+        _contextLabel.Dock = DockStyle.Fill; _contextLabel.TextAlign = ContentAlignment.MiddleLeft; _contextLabel.Padding = new Padding(8, 0, 0, 0); _contextLabel.Margin = Padding.Empty;
+        var stripActions = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Dock = DockStyle.Right, Margin = Padding.Empty, Padding = new Padding(0, 2, 4, 0), BackColor = Theme.Surface, FlowDirection = FlowDirection.LeftToRight };
+        _viewportStrip.Controls.Add(_contextLabel);
+        _viewportStrip.Controls.Add(stripActions);
+        stripActions.BringToFront();
+        canvasFrame.Controls.Add(_viewportStrip);
+        _viewportStrip.BringToFront();
         var sidebarFrame = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 0, 0), Margin = Padding.Empty };
         sidebarFrame.Controls.Add(_sidebar);
         var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, Padding = Padding.Empty };
@@ -117,6 +126,16 @@ internal sealed partial class DesktopHost : Form
         shell.ColumnStyles[0].Width = coreLayout ? 236 : 0;
         sidebarFrame.Visible = coreLayout;
         _sidebar.Visible = coreLayout;
+        if (coreLayout)
+        {
+            // Session-scoped actions live on the cards, viewport-scoped ones on the
+            // viewport strip; the window toolbar keeps only window-global actions.
+            commands.Controls.Remove(_take);
+            utilities.Controls.Remove(_upscale);
+            stripActions.Controls.Add(_take);
+            stripActions.Controls.Add(_upscale);
+        }
+        _sidebar.ActionRequested += (agentId, action) => ConfirmSidebarAction(agentId, action);
         _sidebar.SelectionChanged += id =>
         {
             if (id is null || string.Equals(id, _selectedAgentId, StringComparison.Ordinal)) return;
@@ -185,10 +204,10 @@ internal sealed partial class DesktopHost : Form
         _modeLabel.ForeColor = _state.ViewOnly ? Theme.Muted : Theme.Blue;
         UpdateUpscaleButton();
         _start.Enabled = !starting && !stopping && !_state.Ready && _state.Phase != "needs_setup";
-        _start.Visible = !_state.Ready && _state.Phase != "needs_sign_in" && !_showSignIn;
+        _start.Visible = !coreMode && !_state.Ready && _state.Phase != "needs_sign_in" && !_showSignIn;
         _start.Text = _state.Phase == "detached" ? "重连" : "启动";
         _stop.Enabled = !stopping && (starting || _state.ChildSessionId is not null || coreActive || _state.Phase != "stopped");
-        _stop.Visible = starting || _state.ChildSessionId is not null || coreActive;
+        _stop.Visible = !coreMode && (starting || _state.ChildSessionId is not null);
         _take.Enabled = _state.Ready && Volatile.Read(ref _operationHeld) == 0;
         _take.Visible = _state.Ready;
         _take.Primary = _state.Ready && _state.ViewOnly;
@@ -223,6 +242,14 @@ internal sealed partial class DesktopHost : Form
         _loginPanel.UpdateState(starting, _state.ErrorCode is not null ? _state.Message : _credentialNotice);
         _empty.Visible = !_state.Ready;
         if (_empty.Visible) _empty.BringToFront(); else if (coreReady) _coreRdp?.BringToFront(); else _rdp?.BringToFront();
+        bool stripVisible = coreMode && coreReady;
+        if (_viewportStrip.Visible != stripVisible) _viewportStrip.Visible = stripVisible;
+        if (stripVisible)
+        {
+            var shortId = _state.AgentId is string aid && aid.StartsWith("backdesk-", StringComparison.Ordinal) ? aid["backdesk-".Length..] : _state.AgentId ?? "";
+            _contextLabel.Text = shortId + (_state.RemoteSessionId is int rsid ? " · 会话 " + rsid : "") + (_state.ViewOnly ? " · 只读" : " · 接管中");
+            _contextLabel.ForeColor = _state.ViewOnly ? Theme.Muted : Theme.Blue;
+        }
         _tray.Text = "BackDesk · " + (_state.Ready ? (_state.ViewOnly ? "运行中" : "接管中") : starting ? "连接中" : "待命");
     }
 
@@ -274,6 +301,16 @@ internal sealed partial class DesktopHost : Form
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Log.Error("viewer settings write", error); }
         UpdateUpscaleButton();
         LayoutRdp();
+    }
+
+    private void ConfirmSidebarAction(string agentId, string action)
+    {
+        if (action == "stop")
+        {
+            var short_id = agentId.StartsWith("backdesk-", StringComparison.Ordinal) ? agentId["backdesk-".Length..] : agentId;
+            if (MessageBox.Show(this, $"结束桌面现场 {short_id}？其中的应用将关闭。", "BackDesk", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        }
+        HandleSidebarAction(agentId, action);
     }
 
     private void ToggleInput()

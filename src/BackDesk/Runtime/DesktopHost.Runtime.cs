@@ -170,6 +170,27 @@ internal sealed partial class DesktopHost
         ActuateViewerSwitch();
     }
 
+    internal void HandleSidebarAction(string agentId, string action)
+    {
+        if (action == "start") _ = StartCoreAgentAsync(agentId);
+        else if (action == "stop") _ = StopCoreAgentAsync(agentId);
+    }
+
+    private async Task StopCoreAgentAsync(string agentId)
+    {
+        try
+        {
+            await using var client = CoreAgentClient.TryCreate(agentId);
+            if (client is null) return;
+            await client.StopAsync(_lifetime.Token);
+            Log.Info("core desktop stop requested agent=" + agentId);
+        }
+        catch (Exception error) when (error is DesktopException or HttpRequestException or IOException)
+        {
+            Log.Error("core agent stop " + agentId, error);
+        }
+    }
+
     private void ActuateViewerSwitch()
     {
         var wantAgent = _desiredViewerAgent;
@@ -295,7 +316,11 @@ internal sealed partial class DesktopHost
 
     private async Task StartSelectedCoreAgentAsync()
     {
-        var agentId = _selectedAgentId ?? CoreAgentId;
+        await StartCoreAgentAsync(_selectedAgentId ?? CoreAgentId);
+    }
+
+    private async Task StartCoreAgentAsync(string agentId)
+    {
         try
         {
             await using var client = CoreAgentClient.TryCreate(agentId);
