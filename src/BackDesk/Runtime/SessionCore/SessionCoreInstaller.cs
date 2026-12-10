@@ -331,6 +331,8 @@ internal static class SessionCoreInstaller
         key.SetValue("StateDirectory", SessionCoreLayout.MachineStateDirectory, RegistryValueKind.String);
         key.SetValue("Version", BuildInfo.Version, RegistryValueKind.String);
         key.SetValue("ControlPort", SessionCoreLayout.DefaultControlPort, RegistryValueKind.DWord);
+        using var terminalServer = Registry.LocalMachine.CreateSubKey(@"SYSTEM\CurrentControlSet\Control\Terminal Server", writable: true);
+        terminalServer?.SetValue("fSingleSessionPerUser", 1, RegistryValueKind.DWord);
     }
 
     private static void DeleteMachineRegistry()
