@@ -76,16 +76,20 @@ try {
     }
 } finally { Pop-Location }
 
-$Extract = Join-Path $Cache ('cua-extract-' + [Guid]::NewGuid().ToString('N'))
-Expand-Archive -LiteralPath $Archive -DestinationPath $Extract
-$DriverExe = @(Get-ChildItem -LiteralPath $Extract -Filter cua-driver.exe -Recurse -File)
-if ($DriverExe.Count -ne 1 -or (Get-FileHash -LiteralPath $DriverExe[0].FullName -Algorithm SHA256).Hash -ine $Lock.executableSha256) {
-    throw 'The pinned Cua executable is missing or invalid.'
+$Extract = Join-Path ([IO.Path]::GetTempPath()) ('BackDesk-cua-extract-' + [Guid]::NewGuid().ToString('N'))
+try {
+    Expand-Archive -LiteralPath $Archive -DestinationPath $Extract
+    $DriverExe = @(Get-ChildItem -LiteralPath $Extract -Filter cua-driver.exe -Recurse -File)
+    if ($DriverExe.Count -ne 1 -or (Get-FileHash -LiteralPath $DriverExe[0].FullName -Algorithm SHA256).Hash -ine $Lock.executableSha256) {
+        throw 'The pinned Cua executable is missing or invalid.'
+    }
+    $DriverDirectory = Join-Path $Stage 'driver'
+    New-Item -ItemType Directory -Force -Path $DriverDirectory | Out-Null
+    # The SDK, UIA helper and Node native module are required companions.
+    Copy-Item -Path (Join-Path $DriverExe[0].DirectoryName '*') -Destination $DriverDirectory -Recurse
+} finally {
+    if (Test-Path -LiteralPath $Extract) { Remove-Item -LiteralPath $Extract -Recurse -Force }
 }
-$DriverDirectory = Join-Path $Stage 'driver'
-New-Item -ItemType Directory -Force -Path $DriverDirectory | Out-Null
-# The SDK, UIA helper and Node native module are required companions.
-Copy-Item -Path (Join-Path $DriverExe[0].DirectoryName '*') -Destination $DriverDirectory -Recurse
 foreach ($Name in @('README.md', 'LICENSE', 'NOTICE')) {
     Copy-Item -LiteralPath (Join-Path $RepoRoot $Name) -Destination $Stage
 }
