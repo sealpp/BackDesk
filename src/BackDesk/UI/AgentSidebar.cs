@@ -57,31 +57,33 @@ internal sealed class AgentSidebar : Panel
         }
     }
 
-    private readonly Button modeButton = new() { FlatStyle = FlatStyle.Flat, Size = new Size(22, 22), BackColor = Theme.Surface, Cursor = Cursors.Hand, TabStop = false };
-    private readonly Button pinButton = new() { FlatStyle = FlatStyle.Flat, Size = new Size(22, 22), BackColor = Theme.Surface, Cursor = Cursors.Hand, TabStop = false };
+    private readonly Button modeButton = new() { FlatStyle = FlatStyle.Flat, Size = new Size(22, 22), BackColor = Color.FromArgb(241, 245, 249), Cursor = Cursors.Hand, TabStop = false };
+    private readonly Button pinButton = new() { FlatStyle = FlatStyle.Flat, Size = new Size(22, 22), BackColor = Color.FromArgb(241, 245, 249), Cursor = Cursors.Hand, TabStop = false };
 
     private void UpdateModeButton() => modeButton.Invalidate();
 
     private void DrawModeGlyph(Graphics graphics, Rectangle area)
     {
         // Conventional view-toggle iconography: bulleted list rows for compact,
-        // a 2x2 thumbnail grid for preview. The glyph shows the mode it switches TO.
+        // a 2x2 thumbnail grid for preview - the glyph shows the mode it switches TO.
+        // Everything is computed from the center so the icon sits centered in the button.
         graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         using var pen = new Pen(Theme.Muted, 1.3f);
         using var brush = new SolidBrush(Theme.Muted);
+        var cx = area.Width / 2; var cy = area.Height / 2;
         if (compact)
         {
             for (var gx = 0; gx < 2; gx++)
                 for (var gy = 0; gy < 2; gy++)
-                    graphics.DrawRectangle(pen, 5 + gx * 7, 5 + gy * 7, 5, 5);
+                    graphics.DrawRectangle(pen, cx - 6 + gx * 7, cy - 6 + gy * 7, 5, 5);
         }
         else
         {
             for (var row = 0; row < 3; row++)
             {
-                var y = 5 + row * 5;
-                graphics.FillRectangle(brush, 5, y, 2, 2);
-                graphics.DrawLine(pen, 9, y + 1, 17, y + 1);
+                var y = cy - 5 + row * 5;
+                graphics.FillRectangle(brush, cx - 6, y, 2, 2);
+                graphics.DrawLine(pen, cx - 2, y + 1, cx + 6, y + 1);
             }
         }
     }
@@ -128,7 +130,7 @@ internal sealed class AgentSidebar : Panel
         Controls.Add(pinButton);
         LayoutHeaderButtons();
         Resize += (_, _) => LayoutHeaderButtons();
-        BackColor = Theme.Surface;
+        BackColor = Color.FromArgb(241, 245, 249);
         Width = 228;
         Dock = DockStyle.Fill;
         Cursor = Cursors.Hand;
@@ -301,12 +303,12 @@ internal sealed class AgentSidebar : Panel
         base.OnPaint(e);
         var graphics = e.Graphics;
         graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using (var dividerPen = new Pen(Theme.Border, 1f))
+            graphics.DrawLine(dividerPen, ClientSize.Width - 1, 0, ClientSize.Width - 1, ClientSize.Height);
         using var titleFont = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
         using var smallFont = new Font("Microsoft YaHei UI", 8f);
         using var idFont = new Font("Consolas", 8.5f);
         var top = CardPadding - 2 + AutoScrollPosition.Y;
-        using (var headerBrush = new SolidBrush(Theme.Muted))
-            graphics.DrawString(serviceReachable ? "桌面现场" : "服务不可达", titleFont, headerBrush, CardPadding, top);
         if (!serviceReachable)
         {
             using var brush = new SolidBrush(Theme.Red);
@@ -379,16 +381,18 @@ internal sealed class AgentSidebar : Panel
                 graphics.DrawRectangle(borderPen, thumbArea);
             var textTop = thumbArea.Bottom + 5;
             var short_id = entry.AgentId.StartsWith("backdesk-", StringComparison.Ordinal) ? entry.AgentId["backdesk-".Length..] : entry.AgentId;
-            using (var brush = new SolidBrush(Theme.Text))
-                graphics.DrawString(short_id, idFont, brush, bounds.X + 8, textTop);
+            // State dot sits inline before the name; color alone carries the phase, no
+            // status words. Secondary line shows only identifiers: session and instance.
             var badge2 = PhaseBadge(entry.Phase);
             using (var dotBrush = new SolidBrush(badge2.Color))
-                graphics.FillEllipse(dotBrush, bounds.X + 8, textTop + 26, 8, 8);
-            using (var brush = new SolidBrush(entry.Phase == 11 ? Theme.Red : Theme.Muted))
-                graphics.DrawString(badge2.Text + (entry.SessionId is uint id ? " · 会话 " + id : ""), smallFont, brush, bounds.X + 22, textTop + 21);
-            if (!string.IsNullOrEmpty(entry.InstanceName))
-                using (var brush = new SolidBrush(Theme.Muted))
-                    graphics.DrawString(entry.InstanceName, smallFont, brush, bounds.X + 8, textTop + 41);
+                graphics.FillEllipse(dotBrush, bounds.X + 8, textTop + 4, 8, 8);
+            using (var brush = new SolidBrush(Theme.Text))
+                graphics.DrawString(short_id, idFont, brush, bounds.X + 22, textTop);
+            var info = (entry.SessionId is uint sid ? "会话 " + sid : "") + (entry.SessionId is uint && !string.IsNullOrEmpty(entry.InstanceName) ? " · " : "") + (entry.InstanceName ?? "");
+            if (entry.SessionId is null && string.IsNullOrEmpty(entry.InstanceName)) info = "";
+            if (info.Length > 0)
+                using (var brush = new SolidBrush(entry.Phase == 11 ? Theme.Red : Theme.Muted))
+                    graphics.DrawString(info, smallFont, brush, bounds.X + 22, textTop + 20);
             var action = ActionFor(entry.Phase);
             if (action is not null && isHovered)
             {
