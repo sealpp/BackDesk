@@ -76,7 +76,8 @@ var checks = new (string Name, Func<Task> Run)[]
     ("core input lease is exclusive and reusable after release", CoreInputLeaseExclusive),
     ("core connection secrets are not serialized into desktop state", CoreConnectionSecretsAreNotSerialized),
     ("core startup task command parser handles quoted and spaced executables", CoreStartupTaskCommandParser),
-    ("core startup configuration normalizes allowed target ids", CoreStartupConfigurationNormalization)
+    ("core startup configuration normalizes allowed target ids", CoreStartupConfigurationNormalization),
+    ("modern UI dialogs, sign-in panel and sidebar render cleanly", () => OnSta(CheckModernUiSurfaces))
 };
 foreach (var (name, run) in checks) { await run(); Console.WriteLine("PASS " + name); }
 Console.WriteLine($"{checks.Length} checks passed. No desktop was created and no input was injected. Credential tests use an isolated synthetic entry.");
@@ -678,6 +679,122 @@ static void CheckCoreBackendHostUi()
         typeof(DesktopHost).GetMethod("SetState", hidden, null, [typeof(DesktopState)], null)!.Invoke(host,
             [new DesktopState { Backend = "core", AgentId = "backdesk-main", Phase = "stopped", Message = "Core 桌面已结束", RequiresExplicitStart = true }]);
         Require(!stopButton.Visible, "A stopped Core desktop kept the lifecycle stop action visible.");
+    }
+    finally
+    {
+        try { if (File.Exists(BackendSettings.FilePath)) File.Delete(BackendSettings.FilePath); }
+        finally { Paths.SetChannel(previousChannel); }
+    }
+}
+
+static void CheckModernUiSurfaces()
+{
+    Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+    Application.EnableVisualStyles();
+    var shotDir = Environment.GetEnvironmentVariable("BACKDESK_DUMP_SHOTS");
+    if (!string.IsNullOrWhiteSpace(shotDir)) Directory.CreateDirectory(shotDir);
+
+    void RenderSurface(Form form, string? fileName)
+    {
+        form.ShowInTaskbar = false;
+        form.StartPosition = FormStartPosition.Manual;
+        form.Location = new Point(-3200, -3200);
+        form.Show();
+        Application.DoEvents();
+        using var bmp = new Bitmap(Math.Max(1, form.Width), Math.Max(1, form.Height));
+        form.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+        if (!string.IsNullOrWhiteSpace(shotDir) && fileName is not null)
+            bmp.Save(Path.Combine(shotDir, fileName), System.Drawing.Imaging.ImageFormat.Png);
+        form.Hide();
+    }
+
+    const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+    var setState = typeof(DesktopHost).GetMethod("SetState", hidden, null, [typeof(DesktopState)], null)!;
+
+    var previousChannel = Paths.Channel;
+    Paths.SetChannel("ui-check-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        using (var host = new DesktopHost(false))
+        {
+            ((System.Windows.Forms.Timer)typeof(DesktopHost).GetField("_watch", hidden)!.GetValue(host)!).Stop();
+            RenderSurface(host, "01-main-empty.png");
+
+            setState.Invoke(host, [new DesktopState { Phase = "starting_worker", StartupStage = "capture", Message = "正在准备画面…" }]);
+            RenderSurface(host, "02-main-starting.png");
+
+            typeof(DesktopHost).GetField("_showSignIn", hidden)!.SetValue(host, true);
+            setState.Invoke(host, [new DesktopState { Phase = "needs_sign_in", Message = "Windows 无法自动登录子桌面，请输入账户密码。", ErrorCode = "sign_in_required" }]);
+            RenderSurface(host, "03-main-signin.png");
+        }
+
+        new BackendSettings { Backend = "core" }.Save();
+        using (var coreHost = new DesktopHost(false))
+        {
+            ((System.Windows.Forms.Timer)typeof(DesktopHost).GetField("_watch", hidden)!.GetValue(coreHost)!).Stop();
+            (typeof(DesktopHost).GetField("_monitor", hidden)!.GetValue(coreHost) as IDisposable)?.Dispose();
+            typeof(DesktopHost).GetField("_monitor", hidden)!.SetValue(coreHost, null);
+            var sidebar = (AgentSidebar)typeof(DesktopHost).GetField("_sidebar", hidden)!.GetValue(coreHost)!;
+            sidebar.UpdateEntries([
+                new CoreAgentMonitor.Entry("backdesk-main", "BdCoreA", 6, 3, null, 1600, 900, null, DateTimeOffset.UtcNow),
+                new CoreAgentMonitor.Entry("backdesk-worker-2", "BdCoreB", 3, 5, null, 1600, 900, null, DateTimeOffset.UtcNow),
+                new CoreAgentMonitor.Entry("backdesk-research", "", -1, null, null, 0, 0, null, DateTimeOffset.MinValue)
+            ], true);
+            sidebar.SelectedAgentId = "backdesk-main";
+
+            // Reproduce the real-world Core "not started" empty state and assert layout invariants
+            setState.Invoke(coreHost, [new DesktopState { Backend = "core", AgentId = "backdesk-main", Phase = "stopped", Message = "Core 桌面尚未启动", RequiresExplicitStart = true }]);
+            coreHost.ShowInTaskbar = false;
+            coreHost.StartPosition = FormStartPosition.Manual;
+            coreHost.Location = new Point(-3200, -3200);
+            coreHost.Show();
+            Application.DoEvents();
+            var viewport = (Panel)typeof(DesktopHost).GetField("_viewport", hidden)!.GetValue(coreHost)!;
+            var title = (Label)typeof(DesktopHost).GetField("_emptyTitle", hidden)!.GetValue(coreHost)!;
+            var badge = (Control)typeof(DesktopHost).GetField("_emptyIconBadge", hidden)!.GetValue(coreHost)!;
+            // The icon badge must stay a square of roughly the scaled design edge, never a squashed sliver.
+            Require(Math.Abs(badge.Width - badge.Height) <= 2, $"empty-state icon badge is not square ({badge.Width}x{badge.Height})");
+            Require(badge.Width >= 40, $"empty-state icon badge is squashed ({badge.Width}x{badge.Height})");
+            // Empty-state content must be horizontally centered within the viewport.
+            int ScreenCenterX(Control c) => c.PointToScreen(Point.Empty).X + c.Width / 2;
+            Require(Math.Abs(ScreenCenterX(title) - ScreenCenterX(viewport)) <= viewport.Width / 20, "empty-state title is not centered in the viewport");
+            Require(Math.Abs(ScreenCenterX(badge) - ScreenCenterX(viewport)) <= viewport.Width / 20, "empty-state icon badge is not centered in the viewport");
+            RenderSurface(coreHost, "04c-core-empty-state.png");
+            coreHost.Hide();
+
+            setState.Invoke(coreHost, [new DesktopState { Backend = "core", AgentId = "backdesk-main", Phase = "ready", RemoteSessionId = 3, Message = "Core 桌面运行中", ViewOnly = false }]);
+            RenderSurface(coreHost, "04-main-core-sidebar.png");
+            if (!string.IsNullOrWhiteSpace(shotDir))
+            {
+                using var sbBmp = new Bitmap(Math.Max(1, sidebar.Width), Math.Max(1, sidebar.Height));
+                sidebar.DrawToBitmap(sbBmp, new Rectangle(0, 0, sbBmp.Width, sbBmp.Height));
+                sbBmp.Save(Path.Combine(shotDir, "04b-sidebar-cards.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+
+        using (var mcp = new McpConfigDialog())
+        {
+            var seg = ControlsDeep(mcp).OfType<SegmentedControl>().Single();
+            seg.SelectedIndex = 1;
+            seg.SelectedIndex = 0;
+            RenderSurface(mcp, "05-mcp-dialog.png");
+        }
+
+        using (var settings = new SettingsDialog(new DesktopSettings(), true, () => { }))
+        {
+            var switches = ControlsDeep(settings).OfType<ToggleSwitch>().ToArray();
+            Require(switches.Length == 4, "SettingsDialog should expose 4 modern toggle switches.");
+            RenderSurface(settings, "06-settings-dialog.png");
+        }
+
+        using (var manager = new BackendManagerDialog(refresh: false))
+            RenderSurface(manager, "07-backend-manager.png");
+
+        using (var diag = new DiagnosticsDialog(new DesktopState { Backend = "core", AgentId = "backdesk-main", Phase = "error", ErrorCode = "core_agent_faulted", RemoteSessionId = 3, Message = "Core 桌面启动失败：会话连接中断" }))
+            RenderSurface(diag, "08-diagnostics-dialog.png");
+
+        using (var about = new AboutDialog())
+            RenderSurface(about, "09-about-dialog.png");
     }
     finally
     {
