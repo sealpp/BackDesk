@@ -30,6 +30,7 @@ internal static class SessionCoreAgentProxy
         var user = identity.User ?? throw new InvalidOperationException("The proxy has no user SID.");
         ConfigureManagedUserPrivacy();
         await using var driver = StdioJsonRpcProcess.Start(cuaExecutable, args.Skip(5).ToArray(), generation);
+        await InitializeDriverAsync(driver).ConfigureAwait(false);
         using var pipe = SessionCoreIpc.CreateServerPipe(pipeName, user);
         await pipe.WaitForConnectionAsync().ConfigureAwait(false);
         while (pipe.IsConnected)
@@ -44,6 +45,19 @@ internal static class SessionCoreAgentProxy
     }
 
 
+    private static async Task InitializeDriverAsync(StdioJsonRpcProcess driver)
+    {
+        // The Cua driver negotiates its legacy MCP era only through an explicit initialize
+        // handshake; without it every request is treated as modern-era and rejected for
+        // missing per-request metadata. Mirror the child-mode DriverBridge handshake.
+        var initialize = "{\"jsonrpc\":\"2.0\",\"id\":\"proxy-init\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"BackDesk.SessionCore\",\"version\":\"\"}}}";
+        var response = await driver.ForwardAsync(System.Text.Encoding.UTF8.GetBytes(initialize), default).ConfigureAwait(false);
+        if (!System.Text.Encoding.UTF8.GetString(response.Span).Contains("\"result\""))
+            throw new InvalidOperationException("The SessionCore Cua driver refused the MCP initialize handshake.");
+        var initialized = System.Text.Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+        await driver.ForwardAsync(initialized, default).ConfigureAwait(false);
+    }
+
     private static void ConfigureManagedUserPrivacy()
     {
         try
@@ -51,11 +65,8 @@ internal static class SessionCoreAgentProxy
             SetDword(@"Software\Policies\Microsoft\Windows\OOBE", "DisablePrivacyExperience", 1);
             SetString(@"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location", "Value", "Deny");
             SetDword(@"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 0);
-            SetDword(@"Software\Microsoft\Windows\CurrentVersion\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled", 0);
             SetDword(@"Software\Microsoft\Input\TIPC", "Enabled", 0);
-            SetDword(@"Software\Microsoft\InputPersonalization", "RestrictImplicitInkCollection", 1);
             SetDword(@"Software\Microsoft\InputPersonalization", "RestrictImplicitTextCollection", 1);
-            SetDword(@"Software\Microsoft\InputPersonalization\TrainedDataStore", "HarvestContacts", 0);
             SetDword(@"Software\Microsoft\Personalization\Settings", "AcceptedPrivacyPolicy", 0);
             SetDword(@"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", "HasAccepted", 0);
         }
