@@ -26,9 +26,22 @@ internal sealed class AgentSidebar : Panel
     internal event Action? ModeToggleRequested;
 
     /// <summary>Raised when the header collapse button is clicked.</summary>
-    internal event Action? CollapseRequested;
+    internal event Action? PinToggleRequested;
 
     private bool compact;
+    private bool pinned = true;
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal bool Pinned
+    {
+        get => pinned;
+        set
+        {
+            if (pinned == value) return;
+            pinned = value;
+            pinButton.Invalidate();
+        }
+    }
 
     /// <summary>Compact mode renders single-line rows without thumbnails for fast switching.</summary>
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
@@ -44,30 +57,56 @@ internal sealed class AgentSidebar : Panel
         }
     }
 
-    private readonly Button modeButton = new() { FlatStyle = FlatStyle.Flat, Font = new Font("Microsoft YaHei UI", 7.5f), Size = new Size(44, 20), BackColor = Theme.Surface, Cursor = Cursors.Hand, TabStop = false };
-    private readonly Button collapseButton = new() { FlatStyle = FlatStyle.Flat, Font = new Font("Microsoft YaHei UI", 7.5f), Size = new Size(24, 20), Text = "«", BackColor = Theme.Surface, Cursor = Cursors.Hand, TabStop = false };
+    private readonly Button modeButton = new() { FlatStyle = FlatStyle.Flat, Size = new Size(22, 22), BackColor = Theme.Surface, Cursor = Cursors.Hand, TabStop = false };
+    private readonly Button pinButton = new() { FlatStyle = FlatStyle.Flat, Size = new Size(22, 22), BackColor = Theme.Surface, Cursor = Cursors.Hand, TabStop = false };
 
     private void UpdateModeButton() => modeButton.Invalidate();
 
     private void DrawModeGlyph(Graphics graphics, Rectangle area)
     {
+        // Conventional view-toggle iconography: bulleted list rows for compact,
+        // a 2x2 thumbnail grid for preview. The glyph shows the mode it switches TO.
         graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        using var pen = new Pen(Theme.Muted, 1.4f);
-        var cx = area.Width / 2; var cy = area.Height / 2;
+        using var pen = new Pen(Theme.Muted, 1.3f);
+        using var brush = new SolidBrush(Theme.Muted);
         if (compact)
         {
-            // currently compact, glyph shows the preview mode it switches to: framed thumbnail + lines
-            graphics.DrawRectangle(pen, cx - 9, cy - 5, 8, 6);
-            graphics.DrawLine(pen, cx + 2, cy - 3, cx + 9, cy - 3);
-            graphics.DrawLine(pen, cx + 2, cy + 1, cx + 9, cy + 1);
+            for (var gx = 0; gx < 2; gx++)
+                for (var gy = 0; gy < 2; gy++)
+                    graphics.DrawRectangle(pen, 5 + gx * 7, 5 + gy * 7, 5, 5);
         }
         else
         {
-            // currently preview, glyph shows compact list rows
-            graphics.DrawLine(pen, cx - 8, cy - 4, cx + 8, cy - 4);
-            graphics.DrawLine(pen, cx - 8, cy, cx + 8, cy);
-            graphics.DrawLine(pen, cx - 8, cy + 4, cx + 8, cy + 4);
+            for (var row = 0; row < 3; row++)
+            {
+                var y = 5 + row * 5;
+                graphics.FillRectangle(brush, 5, y, 2, 2);
+                graphics.DrawLine(pen, 9, y + 1, 17, y + 1);
+            }
         }
+    }
+
+    private void DrawPinGlyph(Graphics graphics, Rectangle area)
+    {
+        // Visual Studio style auto-hide pin, tilted 45 degrees: filled when pinned,
+        // outline when floating.
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using var pen = new Pen(Theme.Muted, 1.3f);
+        using var brush = new SolidBrush(Theme.Muted);
+        graphics.TranslateTransform(area.Width / 2f, area.Height / 2f);
+        graphics.RotateTransform(45);
+        var head = new RectangleF(-3f, -6f, 6f, 4.5f);
+        if (pinned)
+        {
+            graphics.FillEllipse(brush, head);
+            graphics.FillPolygon(brush, new[] { new PointF(-1.6f, -2f), new PointF(1.6f, -2f), new PointF(0f, 6f) });
+        }
+        else
+        {
+            graphics.DrawEllipse(pen, head);
+            graphics.DrawLine(pen, 0, -1.5f, 0, 6f);
+        }
+        graphics.ResetTransform();
     }
 
     /// <summary>Session-scoped action invoked from a card: "start" or "stop" for the given agent id.</summary>
@@ -77,22 +116,16 @@ internal sealed class AgentSidebar : Panel
     {
         DoubleBuffered = true;
         modeButton.Click += (_, _) => ModeToggleRequested?.Invoke();
-        collapseButton.Click += (_, _) => CollapseRequested?.Invoke();
+        pinButton.Click += (_, _) => PinToggleRequested?.Invoke();
         modeButton.Text = "";
-        collapseButton.Text = "";
+        pinButton.Text = "";
         modeButton.Paint += (_, pe) => DrawModeGlyph(pe.Graphics, modeButton.ClientRectangle);
-        collapseButton.Paint += (_, pe) =>
-        {
-            pe.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            using var brush = new SolidBrush(Theme.Muted);
-            var cx = collapseButton.Width / 2; var cy = collapseButton.Height / 2;
-            pe.Graphics.FillPolygon(brush, new[] { new Point(cx + 3, cy - 5), new Point(cx + 3, cy + 5), new Point(cx - 3, cy) });
-        };
+        pinButton.Paint += (_, pe) => DrawPinGlyph(pe.Graphics, pinButton.ClientRectangle);
         modeButton.FlatAppearance.BorderColor = Theme.Border;
-        collapseButton.FlatAppearance.BorderColor = Theme.Border;
+        pinButton.FlatAppearance.BorderColor = Theme.Border;
         UpdateModeButton();
         Controls.Add(modeButton);
-        Controls.Add(collapseButton);
+        Controls.Add(pinButton);
         LayoutHeaderButtons();
         Resize += (_, _) => LayoutHeaderButtons();
         BackColor = Theme.Surface;
@@ -196,8 +229,17 @@ internal sealed class AgentSidebar : Panel
         Invalidate();
     }
 
-    private Rectangle ActionBounds(Rectangle card)
-        => new(card.Right - 66, card.Bottom - 32, 56, 24);
+    private Rectangle ActionBounds(Rectangle bounds)
+    {
+        // Centered over the thumbnail zone; visible only while the card is hovered.
+        var thumbH = (int)((bounds.Width - 16) * 9 / 16.0);
+        return new Rectangle(bounds.X + bounds.Width / 2 - 34, bounds.Y + 8 + thumbH / 2 - 13, 68, 26);
+    }
+
+    private static Rectangle CompactActionBounds(Rectangle bounds)
+    {
+        return new Rectangle(bounds.Right - 64, bounds.Y + bounds.Height / 2 - 11, 56, 22);
+    }
 
     private static string? ActionFor(int phase) => phase switch
     {
@@ -214,7 +256,8 @@ internal sealed class AgentSidebar : Panel
         {
             if (!CardBounds(i).Contains(e.Location)) continue;
             var action = ActionFor(entries[i].Phase);
-            if (action is not null && ActionBounds(CardBounds(i)).Contains(e.Location))
+            var zone = compact ? CompactActionBounds(CardBounds(i)) : ActionBounds(CardBounds(i));
+            if (action is not null && string.Equals(hovered, entries[i].AgentId, StringComparison.Ordinal) && zone.Contains(e.Location))
             {
                 ActionRequested?.Invoke(entries[i].AgentId, action);
                 return;
@@ -222,6 +265,18 @@ internal sealed class AgentSidebar : Panel
             SelectionChanged?.Invoke(entries[i].AgentId);
             return;
         }
+    }
+
+    private static System.Drawing.Drawing2D.GraphicsPath RoundedRect(Rectangle bounds, int radius)
+    {
+        var path = new System.Drawing.Drawing2D.GraphicsPath();
+        var d = radius * 2;
+        path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+        path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+        path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+        path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
     }
 
     internal static (string Text, Color Color) PhaseBadge(int phase) => phase switch
@@ -236,8 +291,9 @@ internal sealed class AgentSidebar : Panel
 
     private void LayoutHeaderButtons()
     {
-        collapseButton.Location = new Point(Math.Max(0, ClientSize.Width - collapseButton.Width - 8), 6);
-        modeButton.Location = new Point(Math.Max(0, collapseButton.Left - modeButton.Width - 4), 6);
+        // Uniform 22x22 targets, 6px gap, 8px right inset, centered in the header row.
+        pinButton.Location = new Point(Math.Max(0, ClientSize.Width - 22 - 8), 5);
+        modeButton.Location = new Point(Math.Max(0, pinButton.Left - 22 - 6), 5);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -279,14 +335,34 @@ internal sealed class AgentSidebar : Panel
             }
             if (compact)
             {
+                // One line: state dot + name on the left; hover reveals the session action
+                // at the row's right end. The dot alone carries the phase - no status text.
                 var badgeC = PhaseBadge(entry.Phase);
                 using (var dotBrush = new SolidBrush(badgeC.Color))
-                    graphics.FillEllipse(dotBrush, bounds.X + 8, bounds.Y + 9, 8, 8);
+                    graphics.FillEllipse(dotBrush, bounds.X + 8, bounds.Y + bounds.Height / 2 - 4, 8, 8);
                 var shortC = entry.AgentId.StartsWith("backdesk-", StringComparison.Ordinal) ? entry.AgentId["backdesk-".Length..] : entry.AgentId;
                 using (var brush = new SolidBrush(Theme.Text))
-                    graphics.DrawString(shortC, idFont, brush, bounds.X + 22, bounds.Y + 5);
-                using (var brush = new SolidBrush(entry.Phase == 11 ? Theme.Red : Theme.Muted))
-                    graphics.DrawString(badgeC.Text + (entry.SessionId is uint cid ? " · 会话 " + cid : ""), smallFont, brush, bounds.X + 22, bounds.Y + 20);
+                    graphics.DrawString(shortC, idFont, brush, bounds.X + 22, bounds.Y + bounds.Height / 2 - 7);
+                var actionC = ActionFor(entry.Phase);
+                if (actionC is not null && isHovered)
+                {
+                    var zoneR = CompactActionBounds(bounds);
+                    var destructiveC = actionC == "stop";
+                    var edgeC = destructiveC ? Theme.Red : Theme.Blue;
+                    using (var fillBrush = new SolidBrush(destructiveC ? Color.FromArgb(254, 242, 242) : Color.FromArgb(239, 246, 255)))
+                    using (var edgePen = new Pen(edgeC, 1f))
+                    using (var pathC = RoundedRect(zoneR, 4))
+                    {
+                        graphics.FillPath(fillBrush, pathC);
+                        graphics.DrawPath(edgePen, pathC);
+                    }
+                    var labelC = actionC == "start" ? "启动" : "结束";
+                    using var brushC = new SolidBrush(edgeC);
+                    var sizeC = graphics.MeasureString(labelC, smallFont);
+                    graphics.DrawString(labelC, smallFont, brushC,
+                        zoneR.X + (zoneR.Width - sizeC.Width) / 2,
+                        zoneR.Y + (zoneR.Height - sizeC.Height) / 2 - 1);
+                }
                 continue;
             }
             var thumbArea = new Rectangle(bounds.X + 8, bounds.Y + 8, bounds.Width - 16, (int)((bounds.Width - 16) * 9 / 16.0));
@@ -298,15 +374,6 @@ internal sealed class AgentSidebar : Panel
                 var fit = DesktopHost.FitDesktop(thumbArea.Size, image.Size, true);
                 fit.Offset(thumbArea.Location);
                 graphics.DrawImage(image, fit);
-            }
-            else
-            {
-                var badge = PhaseBadge(entry.Phase);
-                using var brush = new SolidBrush(Color.FromArgb(148, 163, 184));
-                var text = entry.Phase == 6 ? "捕获中…" : badge.Text;
-                var size = graphics.MeasureString(text, smallFont);
-                graphics.DrawString(text, smallFont, brush,
-                    thumbArea.X + (thumbArea.Width - size.Width) / 2, thumbArea.Y + (thumbArea.Height - size.Height) / 2);
             }
             using (var borderPen = new Pen(Theme.Border, 1f))
                 graphics.DrawRectangle(borderPen, thumbArea);
@@ -323,21 +390,19 @@ internal sealed class AgentSidebar : Panel
                 using (var brush = new SolidBrush(Theme.Muted))
                     graphics.DrawString(entry.InstanceName, smallFont, brush, bounds.X + 8, textTop + 41);
             var action = ActionFor(entry.Phase);
-            if (action is not null)
+            if (action is not null && isHovered)
             {
                 var actionBounds = ActionBounds(bounds);
-                var stopping = entry.Phase is 2 or 3 or 5;
                 var destructive = action == "stop";
-                var fillColor = destructive ? Color.FromArgb(254, 242, 242) : Color.FromArgb(239, 246, 255);
-                var edgeColor = destructive ? Theme.Red : Theme.Blue;
-                using (var fillBrush = new SolidBrush(fillColor))
-                using (var edgePen = new Pen(edgeColor, 1f))
+                using (var fillBrush = new SolidBrush(destructive ? Color.FromArgb(225, 220, 38, 38) : Color.FromArgb(225, 37, 99, 235)))
+                using (var edgePen = new Pen(Color.White, 1f))
+                using (var path = RoundedRect(actionBounds, 5))
                 {
-                    graphics.FillRectangle(fillBrush, actionBounds);
-                    graphics.DrawRectangle(edgePen, actionBounds);
+                    graphics.FillPath(fillBrush, path);
+                    graphics.DrawPath(edgePen, path);
                 }
                 var label = action == "start" ? "启动" : "结束";
-                using var actionBrush = new SolidBrush(edgeColor);
+                using var actionBrush = new SolidBrush(Color.White);
                 var labelSize = graphics.MeasureString(label, smallFont);
                 graphics.DrawString(label, smallFont, actionBrush,
                     actionBounds.X + (actionBounds.Width - labelSize.Width) / 2,

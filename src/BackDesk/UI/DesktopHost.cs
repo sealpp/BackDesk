@@ -164,7 +164,8 @@ internal sealed partial class DesktopHost : Form
         }
         _sidebar.ActionRequested += (agentId, action) => ConfirmSidebarAction(agentId, action);
         _sidebar.ModeToggleRequested += () => _sidebar.Compact = !_sidebar.Compact;
-        _sidebar.CollapseRequested += () => SetSidebarCollapsed(true);
+        _sidebar.PinToggleRequested += () => SetSidebarCollapsed(!_sidebarCollapsed);
+        _sidebar.Pinned = true;
         _narrowStrip.MouseEnter += (_, _) => ShowFlyout();
         _narrowStrip.Click += (_, _) => SetSidebarCollapsed(false);
         _narrowStrip.Paint += (_, pe) =>
@@ -377,6 +378,7 @@ internal sealed partial class DesktopHost : Form
     {
         if (!_coreLayoutCache) return;
         _sidebarCollapsed = collapsed;
+        _sidebar.Pinned = !collapsed;
         if (collapsed)
         {
             shell.ColumnStyles[0].Width = 0;
