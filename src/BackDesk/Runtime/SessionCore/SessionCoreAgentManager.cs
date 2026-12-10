@@ -237,6 +237,12 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
 
         private async Task BootstrapAsync(CancellationToken cancel)
         {
+            // The service owns session ignition: waiting for a viewer to connect first left
+            // every non-GUI start path (CLI, MCP) stuck in waiting-for-session forever, since
+            // nothing else is responsible for creating the session. Ignite immediately through
+            // the same connection that later serves as the rendering keepalive; a viewer that
+            // connects afterwards simply displaces it through same-account arbitration.
+            StartKeepalive();
             var deadline = DateTimeOffset.UtcNow.AddSeconds(120);
             var consoleId = SessionCoreWindowsSessions.ConsoleSessionId;
             while (DateTimeOffset.UtcNow < deadline)
@@ -260,7 +266,7 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
                 }
                 await Task.Delay(250, cancel).ConfigureAwait(false);
             }
-            throw new TimeoutException("The SessionCore Windows session did not appear. The embedded viewer must connect to create it.");
+            throw new TimeoutException("The SessionCore Windows session did not appear. Ignition and viewer connection both failed to create it.");
         }
 
         private SessionCoreWtsSession? FindOwnedSession(uint consoleId)
