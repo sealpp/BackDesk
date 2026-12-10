@@ -1,4 +1,7 @@
 
+using System.Diagnostics;
+using System.Text.Json;
+
 namespace BackDesk.Runtime.SessionCore;
 
 internal sealed record SessionCoreAgentSnapshot
@@ -163,6 +166,8 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
         private long logonFileTime;
         private SessionCoreOwnedProcess? proxy;
         private SessionCorePipeTransport? transport;
+        private Process? keepalive;
+        private DateTimeOffset disconnectedSince = DateTimeOffset.MaxValue;
         private int disposed;
 
         private ManagedAgent(string agentId, SessionCoreInstanceConfiguration instance,
@@ -278,7 +283,73 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
                 if (current is null || current.LogonFileTime != logonFileTime ||
                     !SessionCoreSessionIdentity.AccountMatches(Instance, current))
                     throw new IOException("The owned Windows session ended or changed identity.");
+                UpdateKeepalive(current);
             }
+        }
+
+        private void UpdateKeepalive(SessionCoreWtsSession current)
+        {
+            if (current.State != SessionCoreWtsState.Disconnected)
+            {
+                disconnectedSince = DateTimeOffset.MaxValue;
+                return;
+            }
+            if (disconnectedSince == DateTimeOffset.MaxValue) disconnectedSince = DateTimeOffset.UtcNow;
+            if (DateTimeOffset.UtcNow - disconnectedSince < TimeSpan.FromSeconds(8)) return;
+            if (keepalive is not null && !keepalive.HasExited) return;
+            StartKeepalive();
+        }
+
+        private void StartKeepalive()
+        {
+            try
+            {
+                var executable = Path.Combine(installDirectory, "backdesk-rdp-session.exe");
+                if (!File.Exists(executable)) return;
+                var start = new ProcessStartInfo
+                {
+                    FileName = executable,
+                    WorkingDirectory = installDirectory,
+                    UseShellExecute = false,
+                    RedirectStandardInput = true,
+                    CreateNoWindow = true
+                };
+                start.ArgumentList.Add("--server");
+                start.ArgumentList.Add("127.0.0.1");
+                start.ArgumentList.Add("--port");
+                start.ArgumentList.Add(ReadRdpPort().ToString());
+                start.ArgumentList.Add("--client-name");
+                start.ArgumentList.Add("backdesk-keepalive");
+                start.ArgumentList.Add("--keyboard-layout");
+                start.ArgumentList.Add(Instance.KeyboardLayout.ToString());
+                start.ArgumentList.Add("--width");
+                start.ArgumentList.Add(Instance.Width.ToString());
+                start.ArgumentList.Add("--height");
+                start.ArgumentList.Add(Instance.Height.ToString());
+                var process = Process.Start(start);
+                if (process is null) return;
+                try
+                {
+                    var credentials = "{\"username\":" + JsonSerializer.Serialize(Instance.CredentialUserName()) +
+                        ",\"password\":" + JsonSerializer.Serialize(password) + "}";
+                    process.StandardInput.Write(credentials);
+                    process.StandardInput.Dispose();
+                }
+                catch { }
+                keepalive = process;
+            }
+            catch { }
+        }
+
+        private static int ReadRdpPort()
+        {
+            try
+            {
+                using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp");
+                if (key?.GetValue("PortNumber") is int port && port > 0 && port <= 65535) return port;
+            }
+            catch { }
+            return 3389;
         }
 
         public async ValueTask DisposeAsync()
@@ -293,6 +364,11 @@ internal sealed class SessionCoreAgentManager : IAsyncDisposable
                 proxy.KillTree();
                 await proxy.WaitForExitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
                 proxy.Dispose();
+            }
+            if (keepalive is not null)
+            {
+                try { if (!keepalive.HasExited) keepalive.Kill(); } catch { }
+                keepalive.Dispose();
             }
             CleanupSession();
             monitorStop.Dispose();

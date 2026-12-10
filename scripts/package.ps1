@@ -61,6 +61,9 @@ try {
     $MediationDll = Join-Path $RepoRoot 'native\termsvc-mediation\.build\backdesk-termsvc-mediation.dll'
     if (-not (Test-Path -LiteralPath $MediationDll)) { throw 'TermService mediation DLL was not produced.' }
     Copy-Item -LiteralPath $MediationDll -Destination (Join-Path $Stage 'backdesk-termsvc-mediation.dll')
+$KeepaliveDir = Join-Path $RepoRoot 'native\session-rdp\prebuilt'
+if (-not (Test-Path -LiteralPath (Join-Path $KeepaliveDir 'backdesk-rdp-session.exe'))) { throw 'Session keepalive binaries are missing.' }
+Copy-Item -Path (Join-Path $KeepaliveDir '*') -Destination $Stage
 } finally { Pop-Location }
 
 $Extract = Join-Path ([IO.Path]::GetTempPath()) ('BackDesk-cua-extract-' + [Guid]::NewGuid().ToString('N'))
