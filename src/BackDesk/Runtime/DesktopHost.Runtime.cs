@@ -35,6 +35,9 @@ internal sealed partial class DesktopHost
     private int _viewerConnectGeneration;
     private bool _viewerTeardown;
     private DateTimeOffset _viewerBackoffUntil = DateTimeOffset.MinValue;
+    private string? _desiredViewerAgent;
+    private readonly List<RdpControl> _viewerGraveyard = [];
+    private System.Windows.Forms.Timer? _viewerDebounce;
     private static string CoreAgentId => CoreAgentClient.EffectiveAgentId();
 
     private void InitializeRuntime()
@@ -143,12 +146,37 @@ internal sealed partial class DesktopHost
 
     private void UpdateCoreViewer(CoreAgentMonitor.Entry? entry)
     {
+        // Viewer switching is the most expensive and fragile operation in the host:
+        // mstscax deadlocks the STA thread when torn down mid-negotiation or inside
+        // its own callbacks, so rapid selection changes must collapse before acting.
         var wantAgent = entry is { Phase: 6 } ? entry.AgentId : null;
-        if (wantAgent is null || !string.Equals(wantAgent, _viewerAgentId, StringComparison.Ordinal))
+        if (!string.Equals(wantAgent, _desiredViewerAgent, StringComparison.Ordinal))
         {
-            if (_coreRdp is not null || _viewerAgentId is not null) TeardownCoreViewer();
+            _desiredViewerAgent = wantAgent;
+            _viewerDebounce ??= new System.Windows.Forms.Timer { Interval = 450 };
+            _viewerDebounce.Tick -= ViewerDebounceTick;
+            _viewerDebounce.Tick += ViewerDebounceTick;
+            _viewerDebounce.Stop();
+            _viewerDebounce.Start();
+            return;
         }
-        if (wantAgent is null || _coreRdp is not null) return;
+        if (_viewerDebounce is { Enabled: true }) return;
+        ActuateViewerSwitch();
+    }
+
+    private void ViewerDebounceTick(object? sender, EventArgs e)
+    {
+        _viewerDebounce!.Stop();
+        ActuateViewerSwitch();
+    }
+
+    private void ActuateViewerSwitch()
+    {
+        var wantAgent = _desiredViewerAgent;
+        bool connected = wantAgent is not null && string.Equals(wantAgent, _viewerAgentId, StringComparison.Ordinal) && _coreRdp is not null;
+        if (connected) return;
+        if (_coreRdp is not null || _viewerAgentId is not null) TeardownCoreViewer();
+        if (wantAgent is null) return;
         if (DateTimeOffset.UtcNow < _viewerBackoffUntil) return;
         _ = ConnectCoreViewerForAsync(wantAgent);
     }
@@ -184,18 +212,35 @@ internal sealed partial class DesktopHost
         _viewerConnectGeneration++;
         _viewerAgentId = null;
         if (_coreRdp is null) return;
+        var control = _coreRdp;
+        _coreRdp = null;
         _viewerTeardown = true;
-        try { _coreRdp.Disconnect(); }
+        try { control.Disconnect(); }
         catch (Exception error) { Log.Error("core viewer disconnect", error); }
         try
         {
-            _viewport.Controls.Remove(_coreRdp);
-            _coreRdp.Dispose();
+            control.Visible = false;
+            _viewport.Controls.Remove(control);
         }
-        catch (Exception error) { Log.Error("core viewer disposal", error); }
-        _coreRdp = null;
+        catch (Exception error) { Log.Error("core viewer removal", error); }
         _viewerTeardown = false;
+        // Disposal is deferred because synchronous destruction of mstscax during
+        // connection negotiation or inside its own event callbacks deadlocks the
+        // STA thread; a few seconds let the asynchronous shutdown unwind first.
+        _viewerGraveyard.Add(control);
+        _ = Task.Delay(2500).ContinueWith(_ =>
+        {
+            try { BeginInvoke(() => DisposeViewerGraveyard(control)); }
+            catch (Exception error) when (error is ObjectDisposedException or InvalidOperationException) { }
+        }, TaskScheduler.Default);
         if (_state.Backend == "core" && !_state.ViewOnly) SetState(_state with { ViewOnly = true });
+    }
+
+    private void DisposeViewerGraveyard(RdpControl control)
+    {
+        if (!_viewerGraveyard.Remove(control)) return;
+        try { control.Dispose(); }
+        catch (Exception error) { Log.Error("core viewer disposal", error); }
     }
 
     internal Task<DesktopState> StartDesktopAsync(bool signIn)
@@ -789,6 +834,12 @@ internal sealed partial class DesktopHost
         _lifetime.Cancel();
         _starting?.Cancel();
         _monitor?.Dispose();
+        _viewerDebounce?.Stop();
+        foreach (var stale in _viewerGraveyard.ToArray())
+        {
+            try { stale.Dispose(); } catch (Exception error) { Log.Error("viewer graveyard disposal", error); }
+        }
+        _viewerGraveyard.Clear();
         _startupSuppression?.Dispose();
         _startupSuppression = null;
         DisconnectCoreViewer();
