@@ -47,7 +47,28 @@ internal sealed class AgentSidebar : Panel
     private readonly Button modeButton = new() { FlatStyle = FlatStyle.Flat, Font = new Font("Microsoft YaHei UI", 7.5f), Size = new Size(44, 20), BackColor = Theme.Surface, Cursor = Cursors.Hand, TabStop = false };
     private readonly Button collapseButton = new() { FlatStyle = FlatStyle.Flat, Font = new Font("Microsoft YaHei UI", 7.5f), Size = new Size(24, 20), Text = "«", BackColor = Theme.Surface, Cursor = Cursors.Hand, TabStop = false };
 
-    private void UpdateModeButton() => modeButton.Text = compact ? "预览" : "紧凑";
+    private void UpdateModeButton() => modeButton.Invalidate();
+
+    private void DrawModeGlyph(Graphics graphics, Rectangle area)
+    {
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using var pen = new Pen(Theme.Muted, 1.4f);
+        var cx = area.Width / 2; var cy = area.Height / 2;
+        if (compact)
+        {
+            // currently compact, glyph shows the preview mode it switches to: framed thumbnail + lines
+            graphics.DrawRectangle(pen, cx - 9, cy - 5, 8, 6);
+            graphics.DrawLine(pen, cx + 2, cy - 3, cx + 9, cy - 3);
+            graphics.DrawLine(pen, cx + 2, cy + 1, cx + 9, cy + 1);
+        }
+        else
+        {
+            // currently preview, glyph shows compact list rows
+            graphics.DrawLine(pen, cx - 8, cy - 4, cx + 8, cy - 4);
+            graphics.DrawLine(pen, cx - 8, cy, cx + 8, cy);
+            graphics.DrawLine(pen, cx - 8, cy + 4, cx + 8, cy + 4);
+        }
+    }
 
     /// <summary>Session-scoped action invoked from a card: "start" or "stop" for the given agent id.</summary>
     internal event Action<string, string>? ActionRequested;
@@ -57,6 +78,16 @@ internal sealed class AgentSidebar : Panel
         DoubleBuffered = true;
         modeButton.Click += (_, _) => ModeToggleRequested?.Invoke();
         collapseButton.Click += (_, _) => CollapseRequested?.Invoke();
+        modeButton.Text = "";
+        collapseButton.Text = "";
+        modeButton.Paint += (_, pe) => DrawModeGlyph(pe.Graphics, modeButton.ClientRectangle);
+        collapseButton.Paint += (_, pe) =>
+        {
+            pe.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using var brush = new SolidBrush(Theme.Muted);
+            var cx = collapseButton.Width / 2; var cy = collapseButton.Height / 2;
+            pe.Graphics.FillPolygon(brush, new[] { new Point(cx + 3, cy - 5), new Point(cx + 3, cy + 5), new Point(cx - 3, cy) });
+        };
         modeButton.FlatAppearance.BorderColor = Theme.Border;
         collapseButton.FlatAppearance.BorderColor = Theme.Border;
         UpdateModeButton();

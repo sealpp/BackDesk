@@ -31,7 +31,6 @@ internal sealed partial class DesktopHost : Form
     private ActionButton? _stripTake;
     private ActionButton? _stripScale;
     private readonly Panel _narrowStrip = new() { Width = 14, BackColor = Theme.Surface, Visible = false, Cursor = Cursors.Hand };
-    private readonly Panel _flyout = new() { Width = 236, BackColor = Theme.Surface, Visible = false };
     private readonly System.Windows.Forms.Timer _flyoutTimer = new() { Interval = 350 };
     private bool _sidebarCollapsed;
     private bool _coreLayoutCache;
@@ -95,8 +94,19 @@ internal sealed partial class DesktopHost : Form
         shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 236));
         shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        shell.Controls.Add(sidebarFrame, 0, 0);
+        var shellHost = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
         shell.Controls.Add(canvasFrame, 1, 0);
+        // The sidebar lives permanently in this overlay host: it is never re-parented,
+        // which eliminates the mount-state corruption that blanked the panel. Column 0
+        // width alone decides whether the viewport is pushed aside (pinned) or the
+        // sidebar floats above it (flyout).
+        sidebarFrame.Dock = DockStyle.None;
+        sidebarFrame.Width = 236;
+        shellHost.Controls.Add(sidebarFrame);
+        sidebarFrame.BringToFront();
+        void SyncSidebarOverlay() { sidebarFrame.Bounds = new Rectangle(0, 0, 236, shellHost.Height); }
+        shellHost.Resize += (_, _) => SyncSidebarOverlay();
+        SyncSidebarOverlay();
         _viewport.Resize += (_, _) => LayoutRdp();
         _empty.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         _empty.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
@@ -128,7 +138,8 @@ internal sealed partial class DesktopHost : Form
         _tips.SetToolTip(_diagnostics, "查看诊断");
         footerActions.Controls.Add(_modeLabel, 0, 0); footerActions.Controls.Add(_diagnostics, 1, 0);
         footer.Controls.Add(_dot, 0, 0); footer.Controls.Add(_statusLabel, 1, 0); footer.Controls.Add(footerActions, 2, 0);
-        root.Controls.Add(toolbar, 0, 0); root.Controls.Add(shell, 0, 1); root.Controls.Add(footer, 0, 2);
+        shellHost.Controls.Add(shell);
+        root.Controls.Add(toolbar, 0, 0); root.Controls.Add(shellHost, 0, 1); root.Controls.Add(footer, 0, 2);
         var coreLayout = BackendSelection.Load().CoreSelected;
         _coreLayoutCache = coreLayout;
         shell.ColumnStyles[0].Width = coreLayout ? 236 : 0;
@@ -154,34 +165,31 @@ internal sealed partial class DesktopHost : Form
         _sidebar.ActionRequested += (agentId, action) => ConfirmSidebarAction(agentId, action);
         _sidebar.ModeToggleRequested += () => _sidebar.Compact = !_sidebar.Compact;
         _sidebar.CollapseRequested += () => SetSidebarCollapsed(true);
-        _narrowStrip.Click += (_, _) => SetSidebarCollapsed(false);
         _narrowStrip.MouseEnter += (_, _) => ShowFlyout();
+        _narrowStrip.Click += (_, _) => SetSidebarCollapsed(false);
         _narrowStrip.Paint += (_, pe) =>
         {
-            using var font = new Font("Microsoft YaHei UI", 8f);
             using var brush = new SolidBrush(Theme.Muted);
-            pe.Graphics.DrawString("\u00bb", font, brush, 1, _narrowStrip.Height / 2 - 8);
+            var cy = _narrowStrip.Height / 2;
+            pe.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            pe.Graphics.FillPolygon(brush, new[] { new Point(4, cy - 5), new Point(4, cy + 5), new Point(10, cy) });
+        };
+        sidebarFrame.VisibleChanged += (_, _) =>
+        {
+            if (!sidebarFrame.Visible || !_sidebarCollapsed) return;
         };
         _flyoutTimer.Tick += (_, _) =>
         {
-            if (!_flyout.Visible) { _flyoutTimer.Stop(); return; }
-            var cursorInFlyout = _flyout.RectangleToScreen(_flyout.ClientRectangle).Contains(Cursor.Position);
+            var cursorInPanel = sidebarFrame.RectangleToScreen(sidebarFrame.ClientRectangle).Contains(Cursor.Position);
             var cursorInStrip = _narrowStrip.RectangleToScreen(_narrowStrip.ClientRectangle).Contains(Cursor.Position);
-            if (!cursorInFlyout && !cursorInStrip)
+            if (!cursorInPanel && !cursorInStrip)
             {
                 _flyoutTimer.Stop();
                 HideFlyout();
             }
         };
-        canvasFrame.Resize += (_, _) =>
-        {
-            _narrowStrip.Bounds = new Rectangle(0, 0, 14, canvasFrame.Height);
-            _flyout.Bounds = new Rectangle(0, 0, 236, canvasFrame.Height);
-        };
+        canvasFrame.Resize += (_, _) => _narrowStrip.Bounds = new Rectangle(0, 0, 14, canvasFrame.Height);
         canvasFrame.Controls.Add(_narrowStrip);
-        canvasFrame.Controls.Add(_flyout);
-        _narrowStrip.BringToFront();
-        _flyout.BringToFront();
         _sidebar.SelectionChanged += id =>
         {
             if (id is null || string.Equals(id, _selectedAgentId, StringComparison.Ordinal)) return;
@@ -380,41 +388,25 @@ internal sealed partial class DesktopHost : Form
         else
         {
             _narrowStrip.Visible = false;
-            HideFlyout();
-            DockSidebarBack();
+            _flyoutTimer.Stop();
+            shell.ColumnStyles[0].Width = 236;
+            sidebarFrame.Visible = true;
+            sidebarFrame.BringToFront();
         }
-    }
-
-    private void DockSidebarBack()
-    {
-        if (!ReferenceEquals(sidebarFrame.Parent, shell))
-        {
-            sidebarFrame.Parent?.Controls.Remove(sidebarFrame);
-            shell.Controls.Add(sidebarFrame, 0, 0);
-        }
-        shell.ColumnStyles[0].Width = 236;
-        sidebarFrame.Visible = _coreLayoutCache;
     }
 
     private void ShowFlyout()
     {
         if (!_sidebarCollapsed) return;
-        if (!ReferenceEquals(sidebarFrame.Parent, _flyout))
-        {
-            sidebarFrame.Parent?.Controls.Remove(sidebarFrame);
-            sidebarFrame.Dock = DockStyle.Fill;
-            _flyout.Controls.Add(sidebarFrame);
-            sidebarFrame.Visible = true;
-        }
-        _flyout.Bounds = new Rectangle(0, 0, 236, canvasFrame.Height);
-        _flyout.Visible = true;
-        _flyout.BringToFront();
+        // Pure overlay: the column stays at width zero so the viewport - and the ActiveX
+        // session inside it - is never disturbed; the sidebar simply becomes visible above it.
+        sidebarFrame.Visible = true;
+        sidebarFrame.BringToFront();
         _flyoutTimer.Start();
     }
 
     private void HideFlyout()
     {
-        _flyout.Visible = false;
         if (_sidebarCollapsed) sidebarFrame.Visible = false;
     }
 
